@@ -1,0 +1,4 @@
+Asset: embedded sprat head in android/assets/game/index.html
+Tool: image_gen.imagegen, text-to-image, transparent_background=true
+Prompt: Create a photorealistic isolated cutout of ONLY the head of a real European sprat (small silvery Clupeonella / sprat fish), for a talking game character. One single head, side profile facing RIGHT, silver scales and gill cover, one realistic round eye, mouth CLOSED with a clear upper and lower lip line, head occupies central 80% of square image. Cropped just behind gill cover, absolutely no body or tail or fins, no human features, no cartoon style. Clean natural appearance, no blood, no gore, no props, no background, true transparent alpha. A clean edge cutout ready to overlay in the lower-left of a game. No text.
+Processing: resized to 420 x 420 PNG with alpha; embedded as data URI. Lower jaw animated using clipped canvas layers.
