@@ -1,10 +1,19 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.mtproxy.picker" android:versionCode="18" android:versionName="1.17">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.mtproxy.picker" android:versionCode="24" android:versionName="1.18">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <application android:label="Ёкси" android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
   <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
   <activity android:name=".PanelActivity" android:exported="false"/>
   <activity android:name=".ManualActivity" android:exported="false"/>
+  <activity android:name=".LocalDpiActivity" android:exported="false"/>
+  <activity android:name=".TgWsActivity" android:exported="false"/>
+  <activity android:name=".GameActivity" android:exported="false"/>
+  <service android:name=".TgWsService" android:exported="false" android:process=":tgws" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started local MTProto WebSocket proxy for Telegram"/></service>
+  <service android:name=".LocalDpiService" android:exported="false" android:process=":dpi" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local SOCKS5 DPI proxy explicitly enabled by the user for Telegram"/></service>
  </application>
 </manifest>
 

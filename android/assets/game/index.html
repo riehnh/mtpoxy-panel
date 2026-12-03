@@ -1,0 +1,2136 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Открыватель банок</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #1a1a1a; touch-action: none;
+    overscroll-behavior: none;
+    font-family: system-ui, -apple-system, sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  body { min-height: 100%; background: #101f2c; }
+  main {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px);
+    right: env(safe-area-inset-right, 0px);
+    bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px);
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+</style>
+</head>
+<body>
+<main><canvas id="game" aria-label="Открыватель банок"></canvas></main>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const scale = Math.min(1, width / 290, height / (width > height && width >= 500 ? 290 : 460));
+  W = width / scale;
+  H = height / scale;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+}
+new ResizeObserver(resize).observe(canvas);
+window.addEventListener('resize', resize);
+resize();
+
+// ==================== ЗВУК ====================
+
+let audioCtx, audioBus, metalNoise;
+let soundEnabled = true;
+try { soundEnabled = localStorage.getItem('tin-sound') !== 'off'; } catch {}
+
+function initAudio() {
+  if (!soundEnabled) return;
+  if (!audioCtx) {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return;
+    try {
+      audioCtx = new Audio();
+      audioBus = audioCtx.createGain();
+      audioBus.gain.value = .65;
+      audioBus.connect(audioCtx.destination);
+      metalNoise = audioCtx.createBuffer(1, Math.ceil(audioCtx.sampleRate * .22), audioCtx.sampleRate);
+      const samples = metalNoise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    } catch { return; }
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+}
+
+function setSound(enabled) {
+  soundEnabled = enabled;
+  if (audioBus) audioBus.gain.setTargetAtTime(enabled ? .65 : 0, audioCtx.currentTime, .012);
+  try { localStorage.setItem('tin-sound', enabled ? 'on' : 'off'); } catch {}
+  if (enabled) initAudio();
+}
+
+function playVoice(source, output, start, duration, volume) {
+  const envelope = audioCtx.createGain();
+  envelope.gain.setValueAtTime(.0001,start);
+  envelope.gain.exponentialRampToValueAtTime(volume,start+.007);
+  envelope.gain.exponentialRampToValueAtTime(.0001,start+duration);
+  output.connect(envelope);
+  envelope.connect(audioBus);
+  source.start(start);
+  source.stop(start+duration);
+}
+
+function tone(from,to,duration,volume,delay=0,wave='sine') {
+  if (!soundEnabled || !audioBus) return;
+  const start = audioCtx.currentTime + delay;
+  const oscillator = audioCtx.createOscillator();
+  oscillator.type = wave;
+  oscillator.frequency.setValueAtTime(from,start);
+  oscillator.frequency.exponentialRampToValueAtTime(to,start+duration);
+  playVoice(oscillator,oscillator,start,duration,volume);
+}
+
+function scrape(from,to,duration,volume,delay=0) {
+  if (!soundEnabled || !metalNoise) return;
+  const start = audioCtx.currentTime + delay;
+  const noise = audioCtx.createBufferSource();
+  const filter = audioCtx.createBiquadFilter();
+  noise.buffer = metalNoise;
+  filter.type = 'bandpass';
+  filter.Q.value = 2.4;
+  filter.frequency.setValueAtTime(from,start);
+  filter.frequency.exponentialRampToValueAtTime(to,start+duration);
+  noise.connect(filter);
+  playVoice(noise,filter,start,duration,volume);
+}
+
+const SFX = {
+  tap: () => { scrape(1900,820,.045,.18); tone(320,180,.055,.10,0,'triangle'); },
+  crit: () => { scrape(3200,1200,.08,.23); tone(720,440,.095,.13,0,'triangle'); },
+  open: () => {
+    scrape(2800,640,.17,.27);
+    tone(260,145,.08,.10,.01,'triangle');
+    tone(470,620,.18,.105,.15);
+  },
+  rare: () => [587,740,880,1175].forEach((note,i) => tone(note,note,.26,.09,.19+i*.07)),
+  sell: () => {
+    tone(990,980,.12,.09,0,'triangle');
+    tone(1480,1460,.19,.085,.075);
+    scrape(3100,1600,.065,.09,.075);
+  },
+  buy: () => { tone(195,95,.10,.16,0,'triangle'); scrape(1200,480,.075,.15); },
+  error: () => tone(180,120,.11,.08,0,'triangle'),
+  finale: () => [523,659,784,1047,1319].forEach((note,i) => tone(note,note,.36,.10,i*.11)),
+  upgrade: () => [440,660,880].forEach((note,i) => tone(note,note,.18,.09,i*.065,'triangle')),
+};
+
+// ==================== БАЗА РЫБ (44) ====================
+const FISH_DB = {
+  sardine_common: { name: 'Обычная сардина', rarity: 'common', baseValue: 1, desc: 'Самая обычная. Но своя.' },
+  sardine_big: { name: 'Жирная сардина', rarity: 'common', baseValue: 2, desc: 'Питательная. Наверное.' },
+  sardine_small: { name: 'Мелкая сардинка', rarity: 'common', baseValue: 1, desc: 'Совсем крошка.' },
+  anchovy: { name: 'Анчоус', rarity: 'common', baseValue: 2, desc: 'Солёный, как судьба.' },
+  sprat: { name: 'Шпрот', rarity: 'common', baseValue: 3, desc: 'Классика жанра.' },
+  herring: { name: 'Сельдь', rarity: 'common', baseValue: 3, desc: 'Под шубой было бы лучше.' },
+  goby: { name: 'Бычок', rarity: 'common', baseValue: 2, desc: 'Смотрит с укором.' },
+  roach: { name: 'Плотва', rarity: 'common', baseValue: 3, desc: 'Ничего особенного.' },
+  bream: { name: 'Лещ', rarity: 'common', baseValue: 4, desc: 'Широкий и важный.' },
+  carp: { name: 'Карп', rarity: 'common', baseValue: 4, desc: 'Мечтает о пруде.' },
+  sardine_shiny: { name: 'Блестящая сардина', rarity: 'uncommon', baseValue: 6, desc: 'Блестит под светом лампы.' },
+  can_key: { name: 'Ржавый ключ', rarity: 'uncommon', baseValue: 8, desc: 'От чего он? Неизвестно.' },
+  old_coin: { name: 'Старая монета', rarity: 'uncommon', baseValue: 10, desc: 'Кто-то потерял. Теперь ваша.' },
+  mystery_meat: { name: 'Странное мясо', rarity: 'uncommon', baseValue: 12, desc: 'Лучше не спрашивать.' },
+  tuna: { name: 'Тунец', rarity: 'uncommon', baseValue: 14, desc: 'Крупный. В банке не помещался.' },
+  mackerel: { name: 'Скумбрия', rarity: 'uncommon', baseValue: 15, desc: 'С характером.' },
+  pike: { name: 'Щука', rarity: 'uncommon', baseValue: 16, desc: 'Зубастая. Осторожно.' },
+  catfish: { name: 'Сом', rarity: 'uncommon', baseValue: 18, desc: 'Усатый философ.' },
+  eel: { name: 'Угорь', rarity: 'uncommon', baseValue: 20, desc: 'Скользкий тип.' },
+  shell: { name: 'Ракушка', rarity: 'uncommon', baseValue: 22, desc: 'Может, внутри жемчуг?' },
+  gold_sardine: { name: 'Золотая сардина', rarity: 'rare', baseValue: 40, desc: 'Настоящее золото? Нет, краска.' },
+  ghost_fish: { name: 'Рыба-призрак', rarity: 'rare', baseValue: 50, desc: 'Полупрозрачная. Моргает.' },
+  crystal_fish: { name: 'Кристальная рыба', rarity: 'rare', baseValue: 60, desc: 'Звенит при встряхивании.' },
+  company_badge: { name: 'Значок компании', rarity: 'rare', baseValue: 70, desc: 'Логотип... какой-то компании.' },
+  pearl: { name: 'Жемчужина', rarity: 'rare', baseValue: 90, desc: 'Круглая. Идеальная.' },
+  swordfish: { name: 'Рыба-меч', rarity: 'rare', baseValue: 100, desc: 'Осторожно, острая.' },
+  puffer: { name: 'Рыба-ёж', rarity: 'rare', baseValue: 110, desc: 'Надулась. Не трогать.' },
+  angler: { name: 'Удильщик', rarity: 'rare', baseValue: 130, desc: 'Светится в темноте.' },
+  octopus: { name: 'Осьминог', rarity: 'rare', baseValue: 150, desc: 'Восемь рук — восемь проблем.' },
+  ancient_coin: { name: 'Древняя монета', rarity: 'rare', baseValue: 180, desc: 'Ей больше лет, чем компании.' },
+  golden_anchor: { name: 'Золотой якорь', rarity: 'epic', baseValue: 400, desc: 'Тяжёлый. Очень.' },
+  talking_fish: { name: 'Говорящая рыба', rarity: 'epic', baseValue: 500, desc: 'Говорит: "Отпусти меня".' },
+  ceo_photo: { name: 'Фото директора', rarity: 'epic', baseValue: 700, desc: 'Он улыбается. Слишком.' },
+  mermaid_scale: { name: 'Чешуя русалки', rarity: 'epic', baseValue: 900, desc: 'Переливается всеми цветами.' },
+  kraken_ink: { name: 'Чернила кракена', rarity: 'epic', baseValue: 1100, desc: 'Чёрные-чёрные.' },
+  sunken_ring: { name: 'Затонувшее кольцо', rarity: 'epic', baseValue: 1300, desc: 'Чьё-то обещание.' },
+  trident: { name: 'Трезубец', rarity: 'epic', baseValue: 1600, desc: 'Похоже, настоящий.' },
+  ghost_ship: { name: 'Корабль-призрак', rarity: 'epic', baseValue: 2000, desc: 'В банке?! Как?!' },
+  forbidden_can: { name: 'Запретная банка', rarity: 'legendary', baseValue: 4000, desc: 'Внутри что-то шевелится.' },
+  golden_fish: { name: 'Золотая рыбка', rarity: 'legendary', baseValue: 6000, desc: 'Исполняет одно желание. Может быть.' },
+  leviathan: { name: 'Левиафан', rarity: 'legendary', baseValue: 9000, desc: 'Миниатюрный. Но левиафан.' },
+  poseidon: { name: 'Статуэтка Посейдона', rarity: 'legendary', baseValue: 12000, desc: 'Смотрит прямо в душу.' },
+  atlantis_key: { name: 'Ключ от Атлантиды', rarity: 'legendary', baseValue: 18000, desc: 'Дверь где-то есть.' },
+  the_truth: { name: 'Истина', rarity: 'legendary', baseValue: 30000, desc: 'Вы не должны были это найти.' },
+};
+
+const RARITY_COLORS = { common: '#7ec8e3', uncommon: '#a8e6cf', rare: '#ffd700', epic: '#ff6b6b', legendary: '#ff9ff3' };
+const RARITY_NAMES = { common: 'Обычная', uncommon: 'Необычная', rare: 'Редкая', epic: 'Эпическая', legendary: 'Легендарная' };
+
+const TIER_POOLS = [
+  { primary: ['sardine_common','sardine_big','sardine_small','anchovy','sprat','herring','goby','roach','bream','carp'], universal: ['sardine_shiny','can_key','old_coin'] },
+  { primary: ['sardine_shiny','can_key','old_coin','mystery_meat','tuna','mackerel','pike','catfish','eel','shell'], universal: ['gold_sardine','ghost_fish','pearl'] },
+  { primary: ['gold_sardine','ghost_fish','crystal_fish','company_badge','pearl','swordfish','puffer','angler','octopus','ancient_coin'], universal: ['golden_anchor','talking_fish','mermaid_scale'] },
+  { primary: ['golden_anchor','talking_fish','ceo_photo','mermaid_scale','kraken_ink','sunken_ring','trident','ghost_ship'], universal: ['forbidden_can','golden_fish','leviathan','poseidon','atlantis_key','the_truth'] },
+];
+
+const TIERS = [
+  { name: 'Базовая', cost: 5, hp: 10, baseMult: 1, emptyChance: 0.15 },
+  { name: 'Средняя', cost: 60, hp: 22, baseMult: 6, emptyChance: 0.18 },
+  { name: 'Люкс', cost: 800, hp: 35, baseMult: 30, emptyChance: 0.20 },
+  { name: 'Элита', cost: 8000, hp: 50, baseMult: 120, emptyChance: 0.22 },
+];
+
+
+const PROLOGUE = {
+  title: 'На сдачу',
+  text: 'В пятницу вы с Мишей и Леной скинулись на две бутылки водки. На сдачу взяли шпроты. После первой бутылки Миша поддел крышку и уронил вилку: на шпротах лежала золотая рыбка. Она открыла рот и выдохнула пузырёк. На кухне пахнуло морем.\n\nУтром рыбка всё ещё была золотой. Скупщик с рынка заплатил за неё столько, сколько вы трое вместе не зарабатывали за неделю. Миша предложил обмыть удачу. Лена записала номер партии. Вы на выручку выкупили у киоска все оставшиеся банки.'
+};
+
+const STORY_THRESHOLDS = [3,6,10,15,20];
+const LORE = [
+  { title: 'Одна и та же пятница', text: 'В первой партии оказались обыкновенные шпроты и ржавый ключ. Миша уже подсчитывал убытки, когда Лена нашла под крышкой бумажный талон. Дата на нём совпадала с той пятницей, а адрес вёл на консервный завод «Сардинка». Такие талоны стали попадаться и в других банках. Лена разложила их по номерам и заметила, что они складываются в инструкцию для ночной смены.' },
+  { title: 'Голос из жести', text: 'Миша продал очередную блестящую находку и на следующий день не пришёл. На телефон он отвечал, но каждый раз говорил одно и то же: «Я уже подхожу». В тот вечер из банки донеслось то же самое, его голосом. Лена сняла крышку до конца. Внутри была пуговица от Мишиной куртки. Вы убрали её в карман и пошли на завод.' },
+  { title: 'Ночная смена', text: 'Ржавый ключ подошёл к боковой двери. В цехе никого не было, хотя конвейер работал. Под ним стояли ящики с адресами покупателей. На одном был ваш. Лена нашла журнал смены: после каждой проданной редкости завод мог забрать что-то у продавца. Сначала мелочь, потом голос или воспоминание, потом человека целиком. Скупщик покупал находки от имени завода.' },
+  { title: 'Обратная сторона', text: 'За цехом была лестница под воду. Снизу Миша стучал по трубе три раза — так он обычно просил открыть дверь, когда забывал ключи. Вы попробовали спуститься, но на третьей ступени пол исчез. Лена сверила чертёж с талонами. Шлюз можно открыть с суши, если собрать шесть предметов из элитных партий. Их завод пустил в продажу, когда пытался спрятать следы аварии.' },
+  { title: 'Последняя смена', text: 'Лена выдернула из шкафа бухгалтера последнюю страницу. Первая золотая рыбка числилась там как аванс. Завод заранее знал, кому её продаст и кто вернётся за следующей. Вы достали из кармана Мишину пуговицу и положили её на пульт. Из трубы ответили три удара. Пока шлюз закрыт, у вас ещё есть время решить, что делать с заводом.' },
+];
+
+const FINALE_CHOICES = [
+  { id: 'destroy', name: 'Остановить завод', desc: 'Открыть шлюз и обесточить цех.', reward: '×3 доход навсегда', apply: s => { s.finaleMult = 3; }, color: '#a34d3e',
+    epilogue: 'Когда конвейер замолчал, вода вытолкнула Мишу на бетон. В кармане у него нашлась вторая пуговица. Вы втроём переждали рассвет у проходной. Позже Лена нашла честного оптовика, и вы стали продавать улов сами. Банки, оставшиеся на складе, иногда стучат изнутри. Их вы открываете вместе.' },
+  { id: 'join', name: 'Возглавить завод', desc: 'Вписать своё имя в журнал смены.', reward: '+50% удача навсегда', apply: s => { s.finaleLuck = 0.5; }, color: '#755a90',
+    epilogue: 'Первым распоряжением вы вернули Мишу и вычеркнули из журнала адреса покупателей. Лена осталась проверить, выполнит ли завод приказ. К утру голоса в трубах стихли. Теперь редкие банки чаще попадают к вам, а в конце каждой ночной смены в журнале появляется новая пустая строка.' },
+  { id: 'escape', name: 'Уйти втроём', desc: 'Вытащить Мишу и бросить ключи.', reward: '+10 ко всем авто-скоростям', apply: s => { s.finaleAuto = 10; }, color: '#3e8074',
+    epilogue: 'Лена удерживала рычаг, пока вы тащили Мишу вверх по мокрой лестнице. На причале вы бросили шесть ключей в воду. Завод продолжил работать, но три ваших адреса исчезли из журнала. Теперь вы вскрываете оставшийся запас у Миши на кухне. Если по трубе стучат три раза, Миша первым идёт открывать.' },
+];
+const FINALE_TEXT = 'Шесть находок легли в пазы, и вода под лестницей ушла. Миша зовёт снизу. Лена держит рычаг шлюза. На пульте мигает лампа, а рядом лежат журнал смены и ключ от рубильника. Как вы закончите эту смену?';
+
+// ==================== ДЕРЕВО УЛУЧШЕНИЙ ====================
+// branches: tap, luck, autoTap, autoOpen, income
+// каждая нода: id, branch, name, desc, maxLevel, baseCost, costGrowth, effect (per level), req: [{id, lvl}]
+const TREE = {
+  tap: [
+    { id: 'tap1', name: 'Сила тапа', desc: '+1 к силе тапа', maxLevel: 20, baseCost: 10, costGrowth: 1.6, req: [], effect: { tap: 1 } },
+    { id: 'tap2', name: 'Крепкий палец', desc: '+50% к силе тапа', maxLevel: 10, baseCost: 500, costGrowth: 1.8, req: [{id:'tap1', lvl:5}], effect: { tapMult: 0.5 } },
+    { id: 'tap3', name: 'Критический удар', desc: '+5% шанс двойного тапа', maxLevel: 10, baseCost: 2000, costGrowth: 2.0, req: [{id:'tap2', lvl:3}], effect: { crit: 0.05 } },
+  ],
+  luck: [
+    { id: 'luck1', name: 'Чутьё', desc: '+2% к удаче', maxLevel: 15, baseCost: 100, costGrowth: 1.7, req: [], effect: { luck: 0.02 } },
+    { id: 'luck2', name: 'Золотая банка', desc: '+10% шанс золотой банки', maxLevel: 5, baseCost: 3000, costGrowth: 2.2, req: [{id:'luck1', lvl:5}], effect: { goldenChance: 0.1 } },
+    { id: 'luck3', name: 'Фортуна', desc: '+5% к удаче', maxLevel: 10, baseCost: 8000, costGrowth: 2.2, req: [{id:'luck2', lvl:2}], effect: { luck: 0.05 } },
+  ],
+  autoTap: [
+    { id: 'at1', name: 'Авто-тап', desc: 'Включает авто-тап', maxLevel: 1, baseCost: 200, costGrowth: 1, req: [{id:'tap1', lvl:3}], effect: { autoTapUnlock: 1 } },
+    { id: 'at2', name: 'Скорость', desc: '+20% скорость авто-тапа', maxLevel: 10, baseCost: 500, costGrowth: 1.8, req: [{id:'at1', lvl:1}], effect: { autoTapSpeed: 0.2 } },
+    { id: 'at3', name: 'Двойной тап', desc: '+50% сила авто-тапа', maxLevel: 8, baseCost: 2500, costGrowth: 2.0, req: [{id:'at2', lvl:5}], effect: { autoTapPower: 0.5 } },
+  ],
+  autoOpen: [
+    { id: 'ao1', name: 'Авто-открывашка', desc: 'Включает авто-открытие', maxLevel: 1, baseCost: 1500, costGrowth: 1, req: [{id:'at1', lvl:1}], effect: { autoOpenUnlock: 1 } },
+    { id: 'ao2', name: 'Скорость', desc: '+20% скорость авто-открывашки', maxLevel: 10, baseCost: 4000, costGrowth: 2.0, req: [{id:'ao1', lvl:1}], effect: { autoOpenSpeed: 0.2 } },
+    { id: 'ao3', name: 'Бонус продажи', desc: '+10% к цене авто-продажи', maxLevel: 8, baseCost: 12000, costGrowth: 2.1, req: [{id:'ao2', lvl:5}], effect: { autoSellBonus: 0.1 } },
+  ],
+  income: [
+    { id: 'inc1', name: 'Наценка', desc: '+10% к цене рыбы', maxLevel: 15, baseCost: 150, costGrowth: 1.7, req: [], effect: { income: 0.1 } },
+    { id: 'inc2', name: 'Опт', desc: '+25% к цене рыбы', maxLevel: 8, baseCost: 4000, costGrowth: 2.0, req: [{id:'inc1', lvl:5}], effect: { income: 0.25 } },
+    { id: 'inc3', name: 'Монополия', desc: '+50% к цене рыбы', maxLevel: 5, baseCost: 20000, costGrowth: 2.5, req: [{id:'inc2', lvl:3}], effect: { income: 0.5 } },
+  ],
+};
+const BRANCH_COLORS = {
+  tap: '#2980b9',
+  luck: '#8e44ad',
+  autoTap: '#e67e22',
+  autoOpen: '#16a085',
+  income: '#f39c12',
+};
+const BRANCH_NAMES = { tap: 'Тап', luck: 'Удача', autoTap: 'Авто-тап', autoOpen: 'Авто-открывашка', income: 'Доход' };
+
+// ==================== СОСТОЯНИЕ ====================
+const BATCH_SIZES = [1, 5, 10];
+const CATCH_PILE_LIMIT = 30;
+const state = {
+  money: 10, batchSize: 1, reserve: null,
+  currentCan: null, selectedTier: 0, totalOpened: 0,
+  collection: {}, discovered: {}, catchPile: [],
+  canLevels: [0, 0, 0, 0], canOpenCounts: [0, 0, 0, 0],
+  pickles: 0, vouchers: 0, luckBonusNext: 0,
+  doubleNext: false, instantReady: false,
+  loreUnlocked: 0,
+  lastDaily: 0, dailyStreak: 0,
+  screen: 'prologue', introSeen: false, scrollPrologue: 0, scrollMaxPrologue: 0,
+  shopPurchases: {},
+  // дерево
+  treeLevels: {}, // id -> level
+  // финал
+  finaleUnlocked: false, finaleChoice: null,
+  finaleMult: 1, finaleLuck: 0, finaleAuto: 0,
+  // скролл
+  scrollCatalog: 0, scrollShop: 0, scrollLore: 0,
+  scrollMaxCatalog: 0, scrollMaxShop: 0, scrollMaxLore: 0,
+  treeScrollY: 0, treeScrollX: 0,
+};
+
+function spend(cost) {
+  if (state.money < cost) return false;
+  state.money -= cost;
+  return true;
+}
+
+const SAVE_KEY = 'sardoinky_clone_v6';
+function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) {} }
+function load() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    for (const k in state) if (k in d) state[k] = d[k];
+    if (!BATCH_SIZES.includes(state.batchSize)) state.batchSize = 1;
+    if (!state.canLevels) state.canLevels = [0,0,0,0];
+    if (!state.canOpenCounts) state.canOpenCounts = [0,0,0,0];
+    if (!state.collection) state.collection = {};
+    if (!Array.isArray(state.catchPile)) state.catchPile = [];
+    state.catchPile = state.catchPile.slice(-CATCH_PILE_LIMIT);
+    if (!state.discovered) state.discovered = {};
+    if (!state.shopPurchases) state.shopPurchases = {};
+    if (!state.treeLevels) state.treeLevels = {};
+    state.introSeen = d.introSeen ?? true;
+    state.screen = state.introSeen ? 'game' : 'prologue';
+  } catch (e) {}
+}
+load();
+
+// ==================== ДЕРЕВО: ЛОГИКА ====================
+function getAllNodes() {
+  const all = [];
+  for (const b in TREE) for (const n of TREE[b]) all.push(n);
+  return all;
+}
+function getNodeLevel(id) { return state.treeLevels[id] || 0; }
+function getNodeById(id) { return getAllNodes().find(n => n.id === id); }
+function isNodeUnlocked(node) {
+  return node.req.every(r => getNodeLevel(r.id) >= r.lvl);
+}
+function getNodeCost(node) {
+  const lvl = getNodeLevel(node.id);
+  if (lvl >= node.maxLevel) return Infinity;
+  return Math.floor(node.baseCost * Math.pow(node.costGrowth, lvl));
+}
+function canBuyNode(node) {
+  if (!isNodeUnlocked(node)) return false;
+  const lvl = getNodeLevel(node.id);
+  if (lvl >= node.maxLevel) return false;
+  return state.money >= getNodeCost(node);
+}
+function buyNode(node) {
+  if (!canBuyNode(node)) { SFX.error(); return; }
+  const cost = getNodeCost(node);
+  state.money -= cost;
+  state.treeLevels[node.id] = getNodeLevel(node.id) + 1;
+  SFX.upgrade();
+  save();
+}
+
+// суммируем эффекты дерева
+function getTreeBonus() {
+  const b = { tap: 0, tapMult: 0, crit: 0, luck: 0, goldenChance: 0, autoTapUnlock: 0, autoTapSpeed: 0, autoTapPower: 0, autoOpenUnlock: 0, autoOpenSpeed: 0, autoSellBonus: 0, income: 0 };
+  for (const n of getAllNodes()) {
+    const lvl = getNodeLevel(n.id);
+    if (lvl <= 0) continue;
+    for (const k in n.effect) {
+      if (b[k] !== undefined) b[k] += n.effect[k] * lvl;
+    }
+  }
+  return b;
+}
+
+// ==================== БОНУСЫ ====================
+function getFinaleMult() { return state.finaleMult || 1; }
+function getFinaleLuck() { return state.finaleLuck || 0; }
+function getFinaleAuto() { return state.finaleAuto || 0; }
+
+function getTapPower() {
+  const t = getTreeBonus();
+  return (1 + t.tap) * (1 + t.tapMult) * (1 + (state.tapPermLevel || 0) * 0.05);
+}
+function getCritChance() { return Math.min(0.9, getTreeBonus().crit); }
+function getLuck() {
+  const t = getTreeBonus();
+  return Math.min(0.95, t.luck + (state.luckPermLevel || 0) * 0.02 + getFinaleLuck());
+}
+function getIncomeMult() {
+  const t = getTreeBonus();
+  return (1 + t.income) * getFinaleMult();
+}
+function getAutoTapSpeed() {
+  const t = getTreeBonus();
+  if (!t.autoTapUnlock) return 0;
+  return (1 + t.autoTapSpeed) * (1 + getFinaleAuto() * 0.1);
+}
+function getAutoTapPower() {
+  const t = getTreeBonus();
+  return 1 + t.autoTapPower;
+}
+function getAutoOpenSpeed() {
+  const t = getTreeBonus();
+  if (!t.autoOpenUnlock) return 0;
+  return (1 + t.autoOpenSpeed) * (1 + getFinaleAuto() * 0.1);
+}
+function getAutoSellBonus() { return getTreeBonus().autoSellBonus; }
+function getGoldenChance() { return getTreeBonus().goldenChance; }
+
+// ==================== ФИНАЛ ====================
+function checkFinaleUnlock() {
+  if (state.finaleUnlocked) return;
+  const legends = ['forbidden_can','golden_fish','leviathan','poseidon','atlantis_key','the_truth'];
+  const allLegends = legends.every(id => state.discovered[id]);
+  const allLore = state.loreUnlocked >= 5;
+  if (allLegends && allLore) {
+    state.finaleUnlocked = true;
+    SFX.finale();
+    showToast('✨ ФИНАЛ РАЗБЛОКИРОВАН! Откройте вкладку «История»');
+    save();
+  }
+}
+function chooseFinale(choiceId) {
+  if (state.finaleChoice) return;
+  const c = FINALE_CHOICES.find(x => x.id === choiceId);
+  if (!c) return;
+  c.apply(state);
+  state.finaleChoice = choiceId;
+  SFX.finale();
+  save();
+}
+
+// ==================== ЕЖЕДНЕВНЫЙ БОНУС ====================
+function checkDaily() {
+  const today = new Date().toDateString();
+  if (state.lastDaily === today) return;
+  const yesterday = new Date(Date.now() - 86400000).toDateString();
+  state.dailyStreak = (state.lastDaily === yesterday) ? state.dailyStreak + 1 : 1;
+  state.lastDaily = today;
+  const reward = 10 * Math.pow(2, Math.min(state.dailyStreak - 1, 6));
+  state.money += reward;
+  state.vouchers += 1;
+  checkLore();
+  save();
+  showToast('Ежедневный бонус: +' + reward + '💰, +1🎫 (серия ' + state.dailyStreak + ')');
+}
+
+// ==================== TOAST ====================
+let toasts = [];
+function showToast(text) { toasts.push({ text, t: 4 }); if (toasts.length > 3) toasts.shift(); }
+
+// ==================== МАГАЗИН ====================
+const SHOP_ITEMS = [
+  { id: 'pickle', name: 'Соленье', icon: '🥒', desc: '+25% удачи на следующую банку', baseCost: 100, growth: 1.5 },
+  { id: 'voucher', name: 'Ваучер', icon: '🎫', desc: '+1 ваучер для тайны', baseCost: 250, growth: 1.8 },
+  { id: 'double', name: 'Двойная добыча', icon: '✖️', desc: 'Следующая банка даст ×2 денег', baseCost: 500, growth: 2.0 },
+  { id: 'instant', name: 'Мгновенное вскрытие', icon: '⚡', desc: 'Сразу открыть текущую банку', baseCost: 150, growth: 1.4 },
+];
+function getShopCost(item) {
+  const bought = state.shopPurchases[item.id] || 0;
+  return Math.floor(item.baseCost * Math.pow(item.growth, bought));
+}
+function buyShopItem(item) {
+  const cost = getShopCost(item);
+  if (!spend(cost)) { SFX.error(); return; }
+  state.shopPurchases[item.id] = (state.shopPurchases[item.id] || 0) + 1;
+  if (item.id === 'pickle') state.pickles++;
+  else if (item.id === 'voucher') { state.vouchers++; checkLore(); }
+  else if (item.id === 'double') state.doubleNext = true;
+  else if (item.id === 'instant') state.instantReady = true;
+  SFX.buy(); showToast('Куплено: ' + item.name); save();
+}
+
+// ==================== БАНКА ====================
+const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+let canShake = 0, flash = 0, effectTime = 0;
+const particles = [], popups = [], coins = [], ripples = [];
+let balanceGlow = 0, strikeCount = 0;
+const EFFECT_LIMIT = 85;
+let visualSeed = 3978413;
+function visualRandom() {
+  visualSeed = (Math.imul(1664525,visualSeed)+1013904223) >>> 0;
+  return visualSeed/4294967296;
+}
+let arrivingCan = null, openingCan = null, departingCan = null;
+let arrivalTime = 0, openingTime = 0, departureTime = 0;
+const OPEN_DURATION = .52;
+const DROP_DURATION = .92;
+const catchDrops = new Map();
+
+const CLIP_ADVICE = {
+  idle: [
+    'Перед вскрытием постучите. Вдруг у сардины гости.',
+    'Если банка молчит, задайте ей вопрос попроще.',
+    'Держите банку этикеткой к себе. Ей тоже любопытно.',
+    'Секрет быстрого тапа — не давать пальцу обдумать последствия.',
+    'У банки два состояния: закрыта и уже поздно.',
+    'Если услышите море, сперва проверьте, где телефон.',
+    'Ведите учёт рыб. Особенно тех, кто ведёт учёт вас.',
+    'Соленье можно съесть. В инструкции не сказано, за сколько укусов.',
+  ],
+  bought: [
+    'Поздравляю! Вы обменяли деньги на загадки в жести.',
+    'Чем больше банок в запасе, тем меньше у них шансов сбежать.',
+    'Проверил накладную. В графе «улов» уверенно стоит вопросительный знак.',
+  ],
+  opened: [
+    'Если улов на вас смотрит, не моргайте первым.',
+    'Рыба найдена. Крышка будет проходить как отдельная потерпевшая.',
+    'Если банка пустая, значит, воздух был особенно свежий.',
+  ],
+  rare: [
+    'Редкий улов! Сделайте вид, что так и планировали.',
+    'Блестит так, будто кто-то уже оценил её дороже нас.',
+  ],
+  sold: [
+    'Монеты не пахнут. На всякий случай не нюхайте.',
+    'Деньги выручены. Сардина с этого момента у другого бухгалтера.',
+    'Рекомендую вложить прибыль в круглые металлические загадки.',
+  ],
+};
+const clip = { text:'', time:0, quiet:0, idle:16, next:{} };
+const clipWire = new Path2D('M31 35V15Q31 6 22 6Q13 6 13 15V37Q13 44 20 44Q27 44 27 37V18Q27 14 23 14Q19 14 19 18V34');
+
+function clipSays(topic='idle', forced=false) {
+  if (state.screen !== 'game' || (!forced && (clip.time > 0 || clip.quiet > 0))) return;
+  const lines = CLIP_ADVICE[topic];
+  const index = clip.next[topic] ?? 0;
+  clip.text = lines[index];
+  clip.next[topic] = (index+1)%lines.length;
+  clip.time = 6.5;
+  clip.quiet = 15;
+  clip.idle = 32;
+}
+
+function updateClip(dt) {
+  if (state.screen !== 'game') return;
+  clip.time = Math.max(0,clip.time-dt);
+  clip.quiet = Math.max(0,clip.quiet-dt);
+  clip.idle -= dt;
+  if (clip.idle <= 0) clipSays();
+}
+
+
+function queueNextCan() {
+  const reserve = state.reserve;
+  if (!reserve || state.currentCan) return false;
+  const tier = TIERS[reserve.tierIndex];
+  state.currentCan = { tierIndex: reserve.tierIndex, hp: tier.hp, maxHp: tier.hp, opened: false, loot: null };
+  if (--reserve.count === 0) state.reserve = null;
+  arrivingCan = state.currentCan;
+  arrivalTime = 0;
+  canShake = 0;
+  autoTapTimer = 0;
+  autoOpenTimer = 0;
+  if (state.instantReady) {
+    state.instantReady = false;
+    openCan(state.currentCan);
+  }
+  return true;
+}
+
+function buyCan(quantity = state.batchSize) {
+  if (state.currentCan) return false;
+  const tierIndex = state.selectedTier;
+  if (!spend(TIERS[tierIndex].cost * quantity)) { SFX.error(); return false; }
+  state.reserve = { tierIndex, count: quantity };
+  SFX.buy();
+  clipSays('bought');
+  queueNextCan();
+  save();
+  return true;
+}
+
+function launchBurst(kind, count, color) {
+  if (reducedMotion?.matches || state.screen !== 'game') return;
+  const { canY, canW, canH } = gameLayout();
+  const x = W/2, y = canY+canH*.46;
+  if (kind !== 'hit') {
+    ripples.push({ x,y,radius:canW*.5,life:0,color });
+    if (ripples.length > 4) ripples.shift();
+  }
+  for (let i=0;i<count;i++) {
+    const angle = -Math.PI * (.10 + visualRandom()*.80);
+    const speed = 42 + visualRandom()*(kind === 'hit' ? 100 : 185);
+    const duration = .25 + visualRandom()*(kind === 'hit' ? .22 : .64);
+    particles.push({
+      x: x+(visualRandom()-.5)*canW*.35, y: y+(visualRandom()-.5)*canH*.24,
+      vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed,
+      life: duration, duration, color, kind, spin:(visualRandom()-.5)*10,
+    });
+  }
+  if (particles.length > EFFECT_LIMIT) particles.splice(0,particles.length-EFFECT_LIMIT);
+}
+
+function showSaleCoins(value) {
+  if (state.screen !== 'game') return;
+  balanceGlow = 1;
+  if (reducedMotion?.matches) return;
+  const count = Math.min(9,4+Math.floor(Math.log10(Math.max(1,value))));
+  for (let i=0;i<count;i++) {
+    coins.push({ age:-i*.034, bend:(visualRandom()-.5)*86, spin:visualRandom()*Math.PI });
+  }
+  if (coins.length > 24) coins.splice(0,coins.length-24);
+}
+
+function tapCan() {
+  const can = state.currentCan;
+  if (!can || can.opened) return;
+  let dmg = getTapPower();
+  const isCrit = Math.random() < getCritChance();
+  if (isCrit) dmg *= 2;
+  can.hp -= dmg;
+  canShake = 1;
+  strikeCount++;
+  launchBurst('hit',isCrit ? 9 : 4,isCrit ? '#ffb379' : '#f4deb2');
+  if (can.hp > 0) { if (isCrit) SFX.crit(); else SFX.tap(); }
+  if (isCrit && state.screen === 'game') popups.push({text:'КРИТ!',x:W/2,y:gameLayout().canY,life:.8,color:'#ffb091'});
+  if (can.hp <= 0) { can.hp = 0; openCan(can); }
+  save();
+}
+
+function openCan(can) {
+  const tier = TIERS[can.tierIndex];
+  can.opened = true;
+  openingCan = can;
+  openingTime = 0;
+  state.totalOpened++;
+  state.canOpenCounts[can.tierIndex]++;
+  const lvl = state.canLevels[can.tierIndex];
+  if (lvl < 5 && state.canOpenCounts[can.tierIndex] >= (lvl + 1) * 20) state.canLevels[can.tierIndex]++;
+
+  let luckShift = getLuck() * 0.10 + state.luckBonusNext;
+  state.luckBonusNext = 0;
+  const emptyChance = Math.max(0.05, tier.emptyChance - luckShift * 0.5);
+
+  launchBurst('open',15,'#c7e0d5');
+  SFX.open();
+
+  const isGolden = Math.random() < getGoldenChance();
+  const roll = Math.random();
+  if (roll < emptyChance) {
+    can.loot = { type: 'empty', name: 'Пусто', value: 0, fishId: null };
+  } else {
+    const poolData = TIER_POOLS[can.tierIndex];
+    let pool;
+    if (Math.random() < 0.15 && poolData.universal.length > 0) pool = poolData.universal;
+    else pool = poolData.primary;
+    const weights = pool.map(id => {
+      const f = FISH_DB[id];
+      let w = f.rarity === 'common' ? 60 : f.rarity === 'uncommon' ? 25 : f.rarity === 'rare' ? 10 : f.rarity === 'epic' ? 4 : 1;
+      if (f.rarity !== 'common' && f.rarity !== 'uncommon') w *= (1 + luckShift * 3);
+      return w;
+    });
+    const total = weights.reduce((a,b) => a+b, 0);
+    let r = Math.random() * total, chosenId = pool[0];
+    for (let i = 0; i < pool.length; i++) { r -= weights[i]; if (r <= 0) { chosenId = pool[i]; break; } }
+    const fish = FISH_DB[chosenId];
+    const levelMult = 1 + state.canLevels[can.tierIndex] * 0.25;
+    let baseVal = tier.cost * fish.baseValue * tier.baseMult * levelMult * getIncomeMult();
+    if (state.doubleNext) { baseVal *= 2; state.doubleNext = false; }
+    if (isGolden) baseVal *= 3;
+    const variance = 0.8 + Math.random() * 0.6;
+    can.loot = { type: 'fish', name: fish.name, value: Math.max(1, Math.floor(baseVal * variance)), fishId: chosenId, rarity: fish.rarity, golden: isGolden };
+    state.collection[chosenId] = (state.collection[chosenId] || 0) + 1;
+    state.discovered[chosenId] = true;
+    depositCatch(can);
+    if (isGolden || ['rare','epic','legendary'].includes(fish.rarity)) {
+      flash = 1; SFX.rare();
+      launchBurst('rare',fish.rarity === 'legendary' || isGolden ? 25 : 16,isGolden ? '#ffd47c' : RARITY_COLORS[fish.rarity]);
+    }
+  }
+  if (can.loot.golden || ['rare','epic','legendary'].includes(can.loot.rarity)) clipSays('rare');
+  else clipSays('opened');
+  if (Math.random() < 0.08) { state.pickles++; showToast('Найдено соленье 🥒'); }
+  if (Math.random() < 0.05) { state.vouchers++; showToast('Найден ваучер 🎫'); checkLore(); }
+  checkFinaleUnlock(); save();
+}
+
+function depositCatch(can) {
+  const item = { id:can.loot.fishId, golden:can.loot.golden, mark:state.totalOpened };
+  can.floorMark = item.mark;
+  state.catchPile.push(item);
+  if (state.catchPile.length > CATCH_PILE_LIMIT) {
+    const removed = state.catchPile.shift();
+    catchDrops.delete(removed.mark);
+  }
+  if (state.screen === 'game' && !reducedMotion?.matches) catchDrops.set(item.mark,0);
+}
+
+function sellLoot() {
+  const can = state.currentCan;
+  if (!can || !can.opened || !can.loot) return;
+  let v = can.loot.value;
+  if (can.loot.golden) v = Math.floor(v * 1.5);
+  state.money += v;
+  if (v > 0) {
+    if (state.screen === 'game') {
+      const area = gameLayout();
+      popups.push({text:'+'+formatMoney(v),x:W/2,y:area.canY+area.canH*.22,life:1.15,color:'#ffe6a4'});
+      showSaleCoins(v);
+    }
+    SFX.sell();
+  }
+  clipSays('sold');
+  departingCan = can;
+  departureTime = 0;
+  state.currentCan = null;
+  queueNextCan();
+  save();
+}
+
+function usePickle() {
+  if (state.pickles <= 0) return;
+  state.pickles--; state.luckBonusNext = 0.25;
+  showToast('Соленье съедено! +25% удачи'); save();
+}
+
+function checkLore() {
+  const before = state.loreUnlocked;
+  while (state.loreUnlocked < STORY_THRESHOLDS.length && state.vouchers >= STORY_THRESHOLDS[state.loreUnlocked]) state.loreUnlocked++;
+  if (state.loreUnlocked > before) showToast('Новая глава в разделе «История»');
+  checkFinaleUnlock();
+}
+
+// ==================== АВТОМАТИЗАЦИЯ ====================
+let autoTapTimer = 0, autoOpenTimer = 0;
+function updateAutomation(dt) {
+  const tapSpeed = getAutoTapSpeed();
+  const openSpeed = getAutoOpenSpeed();
+
+  if (tapSpeed > 0 && state.currentCan && !state.currentCan.opened) {
+    autoTapTimer += dt;
+    if (autoTapTimer >= 0.8 / tapSpeed) {
+      autoTapTimer = 0;
+      const can = state.currentCan;
+      can.hp -= getTapPower() * getAutoTapPower();
+      canShake = 0.5;
+      if (can.hp <= 0) { can.hp = 0; openCan(can); }
+    }
+  } else autoTapTimer = 0;
+
+  if (openSpeed > 0 && state.currentCan) {
+    if (!state.currentCan.opened) {
+      autoOpenTimer += dt;
+      if (autoOpenTimer >= 2.0 / openSpeed) {
+        autoOpenTimer = 0;
+        state.currentCan.hp = 0;
+        openCan(state.currentCan);
+      }
+    } else {
+      sellLoot();
+      setTimeout(() => { if (!state.currentCan) buyCan(1); }, 100);
+    }
+  } else autoOpenTimer = 0;
+}
+
+// ==================== ЭФФЕКТЫ ====================
+function updateEffects(dt) {
+  updateClip(dt);
+  for (const [mark, age] of catchDrops) {
+    if (age+dt >= DROP_DURATION) catchDrops.delete(mark);
+    else catchDrops.set(mark,age+dt);
+  }
+  effectTime = (effectTime+dt)%3600;
+  balanceGlow = Math.max(0,balanceGlow-dt*1.6);
+  for (let i=coins.length-1;i>=0;i--) {
+    coins[i].age += dt;
+    if (coins[i].age >= .59) coins.splice(i,1);
+  }
+  for (let i=ripples.length-1;i>=0;i--) {
+    ripples[i].life += dt;
+    if (ripples[i].life >= .48) ripples.splice(i,1);
+  }
+  if (arrivingCan && (arrivalTime += dt) >= .24) arrivingCan = null;
+  if (openingCan && (openingTime += dt) >= OPEN_DURATION) openingCan = null;
+  if (departingCan && (departureTime += dt) >= .24) departingCan = null;
+  if (canShake > 0) canShake = Math.max(0, canShake - dt * 4);
+  if (flash > 0) flash = Math.max(0, flash - dt * 2);
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.kind === 'hit' ? 310 : 225) * dt; p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  for (let i = popups.length - 1; i >= 0; i--) {
+    if (!reducedMotion?.matches) popups[i].y -= 29 * dt; popups[i].life -= dt;
+    if (popups[i].life <= 0) popups.splice(i, 1);
+  }
+  for (let i = toasts.length - 1; i >= 0; i--) { toasts[i].t -= dt; if (toasts[i].t <= 0) toasts.splice(i, 1); }
+}
+
+// ==================== УТИЛИТЫ ОТРИСОВКИ ====================
+function drawRoundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+const TIN_INKS = ['#197984', '#986329', '#655487', '#a34345'];
+const FISH_SHAPES = {
+  slender: 'M-48 0 Q-38 -14 -17 -14 Q14 -15 41 -3 L51 -14 L48 0 L51 14 L41 4 Q10 15 -17 14 Q-39 13 -48 0Z',
+  deep: 'M-47 1 Q-34 -21 -10 -23 Q17 -19 40 -4 L51 -16 L47 0 L51 16 L39 5 Q15 23 -10 23 Q-36 19 -47 1Z',
+  pike: 'M-51 -3 L-31 -11 Q0 -17 38 -4 L52 -15 L48 1 L51 15 L38 5 Q4 13 -28 10 L-52 4 L-28 2Z',
+  sword: 'M-59 1 L-32 -6 Q-9 -21 38 -4 L51 -18 L46 0 L51 17 L39 5 Q1 17 -29 8Z',
+  round: 'M-43 1 Q-37 -21 -14 -24 L-12 -29 L-8 -24 L5 -24 L12 -29 L15 -22 Q32 -17 40 -4 L51 -13 L49 0 L51 12 L39 5 Q29 23 12 23 L7 28 L3 24 L-9 24 L-16 29 L-18 23 Q-39 20 -43 1Z',
+  eel: 'M-51 8 Q-46 -10 -26 -7 Q-4 -1 8 -9 Q25 -24 51 -13 Q26 -16 13 0 Q-4 14 -25 6 Q-37 3 -44 13Z',
+  octopus: 'M-23 5 C-38 -34 39 -34 25 4 Q35 14 48 2 Q51 18 26 17 Q34 26 45 21 Q36 35 17 20 Q12 34 27 33 Q6 45 4 21 Q-4 40 -19 32 Q-5 30 -9 19 Q-32 37 -41 22 Q-28 28 -21 11 Q-43 23 -51 9 Q-37 13 -23 5Z',
+};
+const SPECIES_ART = {
+  sardine_big: ['deep','#729eb2'], sardine_small: ['slender','#859db1',.84],
+  anchovy: ['slender','#7db0af',.9], sprat: ['slender','#b2a168',.88],
+  herring: ['slender','#6c93b9'], goby: ['deep','#a0805f'], roach: ['deep','#93ab90'],
+  bream: ['deep','#c1ad79'], carp: ['deep','#b98350'], sardine_shiny: ['slender','#7fcad5'],
+  tuna: ['deep','#467ca0'], mackerel: ['slender','#4ea895'], pike: ['pike','#7b9658'],
+  catfish: ['pike','#807b9e'], eel: ['eel','#799983'], gold_sardine: ['slender','#d7a24a'],
+  ghost_fish: ['slender','#9ad9ef'], crystal_fish: ['deep','#86afe9'],
+  swordfish: ['sword','#739bbf'], puffer: ['round','#d9a760'], angler: ['round','#8c749c'],
+  octopus: ['octopus','#d17f80'], talking_fish: ['deep','#dd876e'],
+  golden_fish: ['deep','#efa64f'], leviathan: ['eel','#b783bb'],
+};
+const ART_PATHS = Object.fromEntries(Object.entries(FISH_SHAPES).map(([name, path]) => [name, new Path2D(path)]));
+const RELIC_ART = {
+  can_key:'⚿', atlantis_key:'⚿', old_coin:'◉', ancient_coin:'◉', mystery_meat:'◆',
+  shell:'◒', company_badge:'✹', pearl:'●', golden_anchor:'⚓', ceo_photo:'▣', mermaid_scale:'◈',
+  kraken_ink:'◕', sunken_ring:'◎', trident:'♆', ghost_ship:'♜', forbidden_can:'▤', poseidon:'♜', the_truth:'✦',
+};
+
+function ellipse(x,y,rx,ry,fill) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);
+  ctx.fill();
+}
+
+function drawCatch(id, x, y, width, golden = false) {
+  if (RELIC_ART[id]) {
+    const color = RARITY_COLORS[FISH_DB[id].rarity];
+    ellipse(x,y,width*.28,width*.28,'#132b38');
+    ctx.fillStyle = color;
+    ctx.font = 'bold ' + Math.round(width*.48) + 'px Georgia, serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(RELIC_ART[id],x,y+1);
+    return;
+  }
+  const [shape, ink, size = 1] = SPECIES_ART[id] || ['slender','#7ca7b8'];
+  const scale = width * size / 105;
+  const body = ART_PATHS[shape];
+  const mollusk = shape === 'octopus';
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.scale(scale,scale);
+  const paint = ctx.createLinearGradient(0,-26,0,27);
+  paint.addColorStop(0,golden ? '#ce842d' : ink);
+  paint.addColorStop(.4,golden ? '#f0b848' : ink);
+  paint.addColorStop(1,golden ? '#fff0a9' : '#f3e7d0');
+  if (shape === 'slender' || shape === 'deep' || shape === 'sword') {
+    ctx.fillStyle = ink;
+    ctx.strokeStyle = '#182a35'; ctx.lineWidth = 2.4; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(-14,-10); ctx.quadraticCurveTo(-4,-30,10,-16);
+    ctx.lineTo(22,-6); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  ctx.fillStyle = paint; ctx.strokeStyle = '#182a35'; ctx.lineWidth = 2.6;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.fill(body); ctx.stroke(body);
+  if (!mollusk && shape !== 'eel') {
+    ctx.save(); ctx.clip(body);
+    ctx.strokeStyle = '#182a3560'; ctx.lineWidth = 1.15;
+    for (let i = 0; i < 6; i++) {
+      const px = -12 + i * 7;
+      ctx.beginPath();
+      ctx.moveTo(px,-9); ctx.quadraticCurveTo(px+9,-3,px+2,3);
+      ctx.moveTo(px+2,4); ctx.quadraticCurveTo(px+9,8,px+4,13); ctx.stroke();
+    }
+    ctx.strokeStyle = '#203b48'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(-25,-11); ctx.quadraticCurveTo(-14,1,-24,10);
+    ctx.moveTo(-18,1); ctx.quadraticCurveTo(-3,-1,1,7); ctx.lineTo(-15,8); ctx.stroke();
+    ctx.restore();
+  }
+  const eyeX = mollusk ? -9 : shape === 'sword' ? -23 : shape === 'eel' ? -37 : -33;
+  const eyeY = shape === 'eel' ? 1 : -4;
+  ellipse(eyeX,eyeY,4.6,4.4,'#fff5dc');
+  ellipse(eyeX-1,eyeY,2.7,2.9,'#152633');
+  if (mollusk) {
+    ellipse(10,-4,4.6,4.4,'#fff5dc'); ellipse(9,-4,2.7,2.9,'#152633');
+  }
+  if (id === 'angler' || id === 'catfish') {
+    ctx.strokeStyle = '#263140'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (id === 'angler') {
+      ctx.moveTo(-12,-19); ctx.quadraticCurveTo(-29,-44,-43,-26); ctx.stroke();
+      ellipse(-43,-26,4.6,4.6,'#ffe297');
+    } else {
+      ctx.moveTo(-39,3); ctx.quadraticCurveTo(-51,8,-56,16);
+      ctx.moveTo(-38,5); ctx.quadraticCurveTo(-49,15,-42,21); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawTin(x,y,w,h,tier,opened,id,golden,reveal=1) {
+  const edge = Math.min(7,w*.075);
+  const r = w*.22;
+  const metal = ctx.createLinearGradient(x,y,x+w,y);
+  metal.addColorStop(0,'#616d75'); metal.addColorStop(.16,'#e1e3d8');
+  metal.addColorStop(.48,'#a4aeb1'); metal.addColorStop(.85,'#f3e3b8'); metal.addColorStop(1,'#697780');
+  ctx.fillStyle = '#091721'; drawRoundRect(x-2,y+5,w+4,h,r); ctx.fill();
+  ctx.fillStyle = metal; drawRoundRect(x,y,w,h,r); ctx.fill();
+  ctx.strokeStyle = '#253943'; ctx.lineWidth = 1.3; ctx.stroke();
+  ctx.fillStyle = opened ? '#293830' : '#eee0bd';
+  drawRoundRect(x+edge,y+edge,w-edge*2,h-edge*2,r-edge*.45); ctx.fill(); ctx.stroke();
+  if (opened) {
+    const oil = ctx.createLinearGradient(x,y,x+w,y+h);
+    oil.addColorStop(0,'#4e4934'); oil.addColorStop(.52,'#a37940'); oil.addColorStop(1,'#37362e');
+    ctx.fillStyle = oil; drawRoundRect(x+edge*1.7,y+edge*1.7,w-edge*3.4,h-edge*3.4,r-edge); ctx.fill();
+    ellipse(x+w*.29,y+h*.32,w*.067,w*.041,'#dfbe7566');
+    ellipse(x+w*.73,y+h*.72,w*.044,w*.035,'#dfbe7588');
+    if (id && reveal > 0) {
+      ctx.save();
+      ctx.globalAlpha *= Math.min(1,reveal*2);
+      ctx.translate(x+w/2,y+h*(.49+.12*(1-reveal)));
+      ctx.rotate(-.43 + .19*(1-reveal));
+      const size = .64 + .36 * (1-(1-reveal)**3);
+      drawCatch(id,0,0,w*.91*size,golden);
+      ctx.restore();
+    }
+    return;
+  }
+  ctx.save();
+  drawRoundRect(x+edge,y+edge,w-edge*2,h-edge*2,r-edge*.45); ctx.clip();
+  ctx.fillStyle = TIN_INKS[tier]; ctx.fillRect(x,y+h*.31,w,h*.48);
+  ctx.strokeStyle = '#ffffff73'; ctx.lineWidth = 1;
+  ctx.strokeRect(x,y+h*.35,w,h*.40);
+  if (h >= 80) {
+    drawCatch('sardine_common',x+w*.5,y+h*.5,w*.66);
+    ctx.fillStyle = '#fff0d0'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.font = 'bold ' + Math.max(8,Math.floor(w*.10)) + 'px Georgia, serif';
+    ctx.fillText(TIERS[tier].name.toUpperCase(),x+w/2,y+h*.692,w-edge*4);
+  }
+  ctx.restore();
+  ellipse(x+w/2,y+h*.19,w*.115,h*.071,'#727f81');
+  ellipse(x+w/2,y+h*.18,w*.088,h*.059,'#dedace');
+  ellipse(x+w/2,y+h*.178,w*.056,h*.033,'#717c7c');
+}
+
+const NAV_PATHS = [
+  'M4 5H20Q22 5 22 8V16Q22 19 19 19H5Q2 19 2 16V8Q2 5 4 5ZM8 12H16M12 9V15',
+  'M3 5Q8 3 12 7Q16 3 21 5V18Q16 16 12 20Q8 16 3 18ZM12 7V20',
+  'M12 3V20M12 11 6 6M12 14 18 9M6 3H3V6L6 9 9 6ZM18 6 21 9 18 12 15 9M7 21H17',
+  'M3 9H21L19 20H5ZM7 9 12 3 17 9M9 13V16M15 13V16',
+  'M3 6H21V10Q16 12 21 14V18H3V14Q8 12 3 10ZM12 8V10M12 14V16',
+].map(path => new Path2D(path));
+
+function drawButton(label, x, y, w, h, enabled, bg, fg, fs) {
+  const paint = ctx.createLinearGradient(0,y,0,y+h);
+  paint.addColorStop(0, enabled ? (bg === '#c0392b' ? '#da826b' : '#96d4b8') : '#263f4b');
+  paint.addColorStop(1, enabled ? (bg === '#c0392b' ? '#bd624e' : '#62ae99') : '#21343f');
+  ctx.fillStyle = paint;
+  drawRoundRect(x,y,w,h,12); ctx.fill();
+  ctx.lineWidth = 1; ctx.strokeStyle = enabled ? '#f4e3ba69' : '#7b9ba033'; ctx.stroke();
+  ctx.fillStyle = enabled ? (fg || '#102b32') : '#a9bdc1';
+  ctx.font = 'bold ' + (fs || Math.min(16, h*0.4)) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + w/2, y + h/2, w - 12);
+}
+function formatMoney(n) {
+  n = Math.floor(n);
+  if (n >= 1e9) return (n/1e9).toFixed(1) + 'B';
+  if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n/1e3).toFixed(1) + 'K';
+  return n.toString();
+}
+function drawScrollbar(x, y, h, scroll, maxScroll) {
+  if (maxScroll <= 0) return;
+  const barH = Math.max(30, h * h / (h + maxScroll));
+  const barY = y + (-scroll / maxScroll) * (h - barH);
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  drawRoundRect(x, barY, 3, barH, 2); ctx.fill();
+}
+function wrapText(text, x, y, maxW, lineH) {
+  const words = text.replace(/\s+/g, ' ').split(' ');
+  let line = '';
+  for (const w of words) {
+    const test = line + w + ' ';
+    if (ctx.measureText(test).width > maxW && line) { ctx.fillText(line, x, y); line = w + ' '; y += lineH; }
+    else line = test;
+  }
+  ctx.fillText(line, x, y);
+}
+
+// ==================== ИГРОВОЙ ЭКРАН ====================
+function gameLayout() {
+  const pad = Math.min(12, W * 0.03);
+  const bottomY = H - 119;
+  const btnH = 54;
+  const tierH = 44;
+  const tierY = bottomY - tierH - 8;
+  const fullW = W - pad * 2;
+  const tierBtnW = (fullW - pad * 3) / 4;
+  const compact = H < 410 && W >= 360;
+  const canY = compact ? 68 : Math.max(78, tierY * .25);
+  const canH = Math.min(W * 0.58, 244, Math.max(46, tierY - canY - (compact ? 4 : 66)));
+  const canW = canH / 1.25;
+  const pickleY = compact ? canY : canY + canH + 10;
+  return { pad, bottomY, btnH, tierH, tierY, fullW, tierBtnW, canY, canW, canH, pickleY, compact };
+}
+
+function drawAnimatedTin(can,x,y,w,h) {
+  const animate = !reducedMotion?.matches;
+  const arrival = animate && arrivingCan === can ? arrivalTime/.24 : 1;
+  const opening = animate && openingCan === can ? openingTime/OPEN_DURATION : 1;
+  const bounce = animate && !can.opened ? canShake : 0;
+  const strikeTime = (1-bounce)*19;
+  const side = strikeCount%2 ? 1 : -1;
+  const reveal = Math.max(0,(opening-.19)/.81);
+  const dropAge = catchDrops.get(can.floorMark);
+  const handoff = can.floorMark === undefined ? 1 : !animate || dropAge === undefined ? 0
+    : Math.max(0,1-Math.max(0,dropAge-.14)/.13);
+  const visibleCatch = handoff > 0 ? can.loot?.fishId : null;
+  ctx.save();
+  ctx.translate(x+w/2 + Math.sin(strikeTime)*7*bounce*side, y+h/2-18*(1-arrival)**2);
+  ctx.rotate(Math.sin(strikeTime)*.077*bounce*side + .10*(arrival-1));
+  ctx.scale(1+.045*bounce,1-.075*bounce);
+  ctx.globalAlpha *= Math.min(1,.35+arrival*2);
+  drawTin(-w/2,-h/2,w,h,can.tierIndex,can.opened,visibleCatch,can.loot?.golden,reveal*handoff);
+  if (can.opened && opening < .79) {
+    const lift = opening/.79;
+    ctx.save();
+    ctx.globalAlpha *= 1-lift**2;
+    ctx.translate(-w*.43,-h*.5-10*lift);
+    ctx.rotate(-.42*lift);
+    ctx.scale(1+.08*lift,1-.90*lift);
+    drawTin(-w*.07,0,w,h,can.tierIndex,false);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawSoundButton(pad) {
+  const x = W-pad-44;
+  ctx.fillStyle = '#142b38';
+  drawRoundRect(x,pad,44,44,11); ctx.fill();
+  ctx.strokeStyle = '#5c7e85'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.save();
+  ctx.translate(x+10,pad+10);
+  ctx.strokeStyle = soundEnabled ? '#f2d8a7' : '#9eb6bd';
+  ctx.lineWidth = 1.65; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(3,9); ctx.lineTo(7,9); ctx.lineTo(12,5); ctx.lineTo(12,19);
+  ctx.lineTo(7,15); ctx.lineTo(3,15); ctx.closePath();
+  if (soundEnabled) {
+    ctx.moveTo(16,8); ctx.quadraticCurveTo(20,12,16,16);
+    ctx.moveTo(19,5); ctx.quadraticCurveTo(26,12,19,19);
+  } else {
+    ctx.moveTo(16,9); ctx.lineTo(22,15);
+    ctx.moveTo(22,9); ctx.lineTo(16,15);
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+
+function pilePose(item, layout) {
+  const {pad,tierY,canW,compact} = layout;
+  const seed = Math.imul(item.mark,0x9e3779b1) >>> 0;
+  const lane = seed%11;
+  const randomX = ((seed>>>8)%89)/89;
+  const randomY = ((seed>>>16)%97)/97;
+  const width = Math.min(64,Math.max(33,W*.105)) * (.78+randomY*.35);
+  const halfWidth = width*.57;
+  const left = pad+halfWidth;
+  const right = W-pad-halfWidth;
+  let x = left+(right-left)*(lane+randomX)/11;
+  if (compact) {
+    const inner = W/2-canW/2-halfWidth-6;
+    const spread = Math.max(0,inner-left);
+    const sideX = left+spread*randomX;
+    x = lane%2 ? sideX : W-sideX;
+  }
+  const y = tierY-10-randomY*(compact ? 27 : 36);
+  const angle = (((seed>>>24)%101)/100-.5)*1.12;
+  return {x,y,width,angle};
+}
+
+function drawPileItem(item,x,y,width,angle,squash=1,opacity=1) {
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  ctx.translate(x,y);
+  ctx.rotate(angle);
+  ctx.scale(1+(1-squash)*.2,squash);
+  drawCatch(item.id,0,0,width,item.golden);
+  ctx.restore();
+}
+
+function drawCatchPile(layout) {
+  if (!state.catchPile.length) return;
+  const {canY,canW,canH,tierY} = layout;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0,55,W,tierY-50); ctx.clip();
+  const hideMotion = reducedMotion?.matches;
+  for (const item of state.catchPile) {
+    const age = hideMotion ? undefined : catchDrops.get(item.mark);
+    const spot = pilePose(item,layout);
+    if (age === undefined) {
+      ellipse(spot.x,spot.y+spot.width*.13,spot.width*.45,3.8,'#09192362');
+      drawPileItem(item,spot.x,spot.y,spot.width,spot.angle);
+      continue;
+    }
+    const progress = (age-.18)/(DROP_DURATION-.18);
+    if (progress < 0) continue;
+    const t = Math.min(1,progress/.78);
+    const hop = progress < .78 ? 0 : Math.sin((progress-.78)/.22*Math.PI)*7;
+    const arc = Math.sin(t*Math.PI)*(layout.compact ? 24 : Math.min(70,canH*.45));
+    const x = W/2+(spot.x-W/2)*t;
+    const y = canY+canH*.60+(spot.y-canY-canH*.60)*t**1.25-arc-hop;
+    const direction = spot.x >= W/2 ? 1 : -1;
+    const angle = spot.angle*t + direction*Math.PI*2*t + Math.sin(t*Math.PI*6)*.17*(1-t);
+    const width = spot.width+(Math.min(96,canW*.83)-spot.width)*(1-t);
+    const squash = t < 1 ? .91+Math.sin(t*Math.PI*7)*.09 : 1-hop*.025;
+    drawPileItem(item,x,y,width,angle,squash,Math.min(1,progress*10));
+  }
+  ctx.restore();
+}
+
+function drawCanStage({ canY, canW, canH }) {
+  const cx = W/2;
+  const cy = canY+canH/2;
+  const radius = Math.max(canW,canH*.72);
+  const light = ctx.createRadialGradient(cx,cy,0,cx,cy,radius);
+  light.addColorStop(0,'#7dc1b544');
+  light.addColorStop(1,'#7dc1b500');
+  ellipse(cx,cy,radius,radius,light);
+  ellipse(cx,canY+canH+3,canW*.54,Math.max(3,canH*.057),'#071a2485');
+  const loot = state.currentCan?.loot;
+  if (loot && (loot.golden || ['rare','epic','legendary'].includes(loot.rarity))) {
+    const color = loot.golden ? '#ffd47c' : RARITY_COLORS[loot.rarity];
+    const breath = reducedMotion?.matches ? 1 : .97+Math.sin(effectTime*5)*.045;
+    const aura = ctx.createRadialGradient(cx,cy,canW*.24,cx,cy,radius*breath);
+    aura.addColorStop(0,color+'70'); aura.addColorStop(1,color+'00');
+    ellipse(cx,cy,radius*breath,radius*breath,aura);
+  }
+}
+
+function batchControls({ pad, fullW }, index) {
+  const gap = 4;
+  const size = Math.max(43,Math.floor(fullW*.12));
+  return { x: pad + index*(size+gap), size, buyX: pad + BATCH_SIZES.length*(size+gap)+3 };
+}
+
+function drawWorkControl(layout,can) {
+  const {pad,bottomY,btnH,fullW} = layout;
+  if (!can) {
+    BATCH_SIZES.forEach((batch,index) => {
+      const {x,size} = batchControls(layout,index);
+      const selected = batch === state.batchSize;
+      ctx.fillStyle = selected ? '#365d68' : '#1d3746';
+      drawRoundRect(x,bottomY,size,btnH,9); ctx.fill();
+      ctx.strokeStyle = selected ? '#a8dac9' : '#496271';
+      ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = selected ? '#f0f9ee' : '#b7c9cd';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = 'bold 13px system-ui';
+      ctx.fillText('×'+batch,x+size/2,bottomY+btnH/2);
+    });
+    const {buyX} = batchControls(layout,0);
+    const total = TIERS[state.selectedTier].cost * state.batchSize;
+    drawButton('Купить · '+formatMoney(total)+' мон.',buyX,bottomY,W-pad-buyX,btnH,state.money >= total,'#4a7c59',null,14);
+    return;
+  }
+  if (can.opened) {
+    const value = Math.floor(can.loot.value*(can.loot.golden?1.5:1));
+    drawButton(value ? 'Продать · +'+formatMoney(value) : 'Убрать банку',pad,bottomY,fullW,btnH,true,'#c0392b');
+    return;
+  }
+  const label = 'Вскрывать';
+  const travel = reducedMotion?.matches ? 0 : canShake * 3;
+  const x = pad;
+  const y = bottomY;
+  const w = fullW;
+  const h = btnH;
+  ctx.fillStyle = '#0a1922'; drawRoundRect(x,y+3,w,h-3,13); ctx.fill();
+  const enamel = ctx.createLinearGradient(0,y,0,y+h);
+  enamel.addColorStop(0,'#e28a69'); enamel.addColorStop(1,'#a84034');
+  ctx.fillStyle = enamel;
+  drawRoundRect(x,y+travel,w,h-5,13); ctx.fill();
+  ctx.strokeStyle = '#ffd3a176'; ctx.lineWidth = 1.25; ctx.stroke();
+  const progress = 1-can.hp/can.maxHp;
+  ctx.fillStyle = '#6e302b'; drawRoundRect(x+18,y+37+travel,w-36,4,2); ctx.fill();
+  if (progress > 0) {
+    ctx.fillStyle = '#ffd498';
+    drawRoundRect(x+18,y+37+travel,(w-36)*progress,4,Math.min(2,(w-36)*progress/2)); ctx.fill();
+  }
+  ctx.fillStyle = '#fff4db'; ctx.font = 'bold 16px system-ui';
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  ctx.fillText(label,W/2,y+20+travel);
+}
+
+function drawGame() {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  if (balanceGlow > 0) {
+    ctx.fillStyle = 'rgba(255,215,127,'+(balanceGlow*.20)+')';
+    drawRoundRect(pad-3,pad-2,Math.min(W-pad*2-50,110),isMobile ? 25 : 31,8); ctx.fill();
+  }
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold ' + (isMobile ? 20 : 26) + 'px system-ui, sans-serif';
+  ctx.fillText('💰 ' + formatMoney(state.money), pad, pad, W-pad*2-52);
+  ctx.fillStyle = '#ccc';
+  ctx.font = (isMobile ? 10 : 12) + 'px system-ui, sans-serif';
+  const stats = state.reserve ? 'В запасе: '+state.reserve.count+'   ·   Открыто: '+state.totalOpened
+    : 'Открыто: '+state.totalOpened+'   ·   В коллекции: '+Object.keys(state.collection).length+'/'+Object.keys(FISH_DB).length;
+  ctx.fillText(stats, pad, pad + (isMobile ? 24 : 32), W-pad*2-52);
+
+  let badgeX = pad;
+  const badgeY = pad + (isMobile ? 40 : 50);
+  if (state.doubleNext) { ctx.fillStyle = '#e67e22'; drawRoundRect(badgeX, badgeY, 70, 18, 4); ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 10px system-ui'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('×2 добыча', badgeX+35, badgeY+9); badgeX += 76; }
+  if (state.instantReady) { ctx.fillStyle = '#16a085'; drawRoundRect(badgeX, badgeY, 80, 18, 4); ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 10px system-ui'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('⚡ Мгновенно', badgeX+40, badgeY+9); }
+
+  if (state.finaleUnlocked && !state.finaleChoice) {
+    const badgeCenter = W - pad - 67;
+    ctx.fillStyle = '#ffd700';
+    drawRoundRect(badgeCenter - 67, badgeY, 134, 24, 6); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.font = 'bold 12px system-ui'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('✨ ФИНАЛ ДОСТУПЕН ✨', badgeCenter, badgeY + 12, 126);
+  }
+
+  const { bottomY, btnH, tierH, tierY, fullW, tierBtnW, canY, canW, canH, pickleY, compact } = gameLayout();
+  const canX = (W - canW) / 2;
+  const can = state.currentCan;
+
+
+  if (!can) {
+
+    ctx.save();
+    ctx.setLineDash([4,5]);
+    ctx.strokeStyle = '#b7c8bd70'; ctx.lineWidth = 1.4;
+    drawRoundRect(canX,canY,canW,canH,canW*.22); ctx.stroke();
+    ctx.restore();
+    if (canH > 80) {
+      drawCatch('sardine_common',W/2,canY+canH*.39,canW*.65);
+    }
+    ctx.fillStyle = '#d1ddd5'; ctx.font = 'bold 12px system-ui';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('Купите банку', W/2, canY + canH * (canH > 80 ? .69 : .5),canW-8);
+    if (departingCan && !reducedMotion?.matches) {
+      ctx.save();
+      ctx.globalAlpha = 1-departureTime/.24;
+      drawAnimatedTin(departingCan,canX,canY-35*(departureTime/.24),canW,canH);
+      ctx.restore();
+    }
+  } else {
+    drawAnimatedTin(can,canX,canY,canW,canH);
+    if (!can.opened) {
+      const lvl = state.canLevels[can.tierIndex];
+      if (lvl > 0) {
+        ctx.fillStyle = '#ffe066'; ctx.font = 'bold ' + (isMobile ? 11 : 13) + 'px system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillText('Ур.' + lvl, W/2, canY - 4);
+      }
+      if (state.pickles > 0) {
+        ctx.fillStyle = '#f39c12';
+        drawRoundRect(pad, pickleY, 82, 44, 6); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 11px system-ui, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('🥒 '+state.pickles+' · Съесть', pad + 41, pickleY + 22, 75);
+      }
+    } else {
+      ctx.save();
+      if (openingCan === can && !reducedMotion?.matches) ctx.globalAlpha = Math.min(1, Math.max(0,(openingTime-.13)/.20));
+      const loot = can.loot;
+      ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (isMobile ? 14 : 16) + 'px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      const lootX = compact ? W * 0.20 : W / 2;
+      const lootY = compact ? canY : canY + canH + 6;
+      ctx.fillText((loot.golden ? '✨ ' : '') + loot.name, lootX, lootY, compact ? W * 0.30 : W - pad * 2);
+      if (loot.value > 0) {
+        ctx.fillStyle = '#ffe066'; ctx.font = 'bold ' + (isMobile ? 16 : 20) + 'px system-ui, sans-serif';
+        ctx.fillText(loot.golden ? 'Золотая находка' : RARITY_NAMES[loot.rarity] || 'Улов', lootX, lootY + 18, compact ? W*.30 : W-24);
+      } else {
+        ctx.fillStyle = '#aaa'; ctx.font = (isMobile ? 11 : 13) + 'px system-ui, sans-serif';
+        ctx.fillText('В банке ничего нет', lootX, lootY + 20, compact ? W*.3 : W-24);
+      }
+      ctx.restore();
+    }
+  }
+
+  drawSoundButton(pad);
+  for (let i = 0; i < TIERS.length; i++) {
+    const tx = pad + i * (tierBtnW + pad);
+    const selected = state.selectedTier === i;
+    const unlocked = i === 0 || state.canOpenCounts[i-1] >= 5;
+    ctx.fillStyle = !unlocked ? '#142833' : (selected ? TIN_INKS[i] : '#263e4d');
+    drawRoundRect(tx, tierY, tierBtnW, tierH, 6); ctx.fill();
+    if (selected && unlocked) { ctx.strokeStyle = '#e9c78e'; ctx.lineWidth = 1.5; drawRoundRect(tx, tierY, tierBtnW, tierH, 6); ctx.stroke(); }
+    ctx.fillStyle = unlocked ? (selected ? '#fff' : '#aaa') : '#444';
+    ctx.font = 'bold ' + (isMobile ? 11 : 12) + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(unlocked ? TIERS[i].name : '🔒', tx + tierBtnW/2, tierY + 13, tierBtnW - 8);
+    if (unlocked) {
+      ctx.fillStyle = selected ? '#ffe066' : '#888';
+      ctx.font = (isMobile ? 8 : 9) + 'px system-ui, sans-serif';
+      ctx.fillText(TIERS[i].cost + '💰', tx + tierBtnW/2, tierY + 30);
+    }
+  }
+
+  drawWorkControl({pad,bottomY,btnH,fullW},can);
+}
+
+// ==================== ДЕРЕВО ====================
+const NODE_W = 130, NODE_H = 64, COL_SPACING = 190, ROW_SPACING = 100, BRANCH_GAP = 40;
+
+function getTreeLayout() {
+  const branches = Object.keys(TREE);
+  const positions = {};
+  const branchStarts = {};
+  let y = 0;
+  branches.forEach(b => {
+    branchStarts[b] = y;
+    TREE[b].forEach((n, i) => {
+      positions[n.id] = { x: i * COL_SPACING, y: y + i * ROW_SPACING, branch: b };
+    });
+    y += (TREE[b].length - 1) * ROW_SPACING + NODE_H + BRANCH_GAP;
+  });
+  const totalH = y;
+  const totalW = Math.max(...branches.map(b => (TREE[b].length - 1) * COL_SPACING + NODE_W));
+  return { positions, branchStarts, totalH, totalW, branches };
+}
+
+function drawTree() {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+  const navH = 56;
+  const headerH = isMobile ? 50 : 60;
+
+  ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (isMobile ? 18 : 22) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText('🌳 Дерево улучшений', W/2, pad + 6);
+  ctx.fillStyle = '#ffe066'; ctx.font = 'bold ' + (isMobile ? 14 : 16) + 'px system-ui, sans-serif';
+  ctx.fillText('💰 ' + formatMoney(state.money), W/2, pad + (isMobile ? 28 : 32));
+
+  const layout = getTreeLayout();
+  const viewY = headerH + pad;
+  const viewH = H - navH - viewY - 28;
+  clampTreeScroll(layout, viewH);
+
+  // рисуем сетку/фон
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, viewY, W, viewH); ctx.clip();
+
+  const offY = viewY + state.treeScrollY;
+  const offX = state.treeScrollX;
+
+  // линии
+  for (const b of layout.branches) {
+    const nodes = TREE[b];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const p = layout.positions[n.id];
+      // линии к требованиям
+      for (const r of n.req) {
+        const rp = layout.positions[r.id];
+        if (!rp) continue;
+        const unlocked = getNodeLevel(r.id) >= r.lvl;
+        ctx.strokeStyle = unlocked ? BRANCH_COLORS[b] : '#333';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(rp.x + pad + NODE_W/2, offY + rp.y + NODE_H);
+        ctx.lineTo(p.x + pad + NODE_W/2, offY + p.y);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // узлы
+  for (const b of layout.branches) {
+    for (const n of TREE[b]) {
+      const p = layout.positions[n.id];
+      const x = p.x + pad + offX;
+      const y = p.y + offY;
+      if (y + NODE_H < viewY - 50 || y > H - navH) continue;
+      const lvl = getNodeLevel(n.id);
+      const unlocked = isNodeUnlocked(n);
+      const maxed = lvl >= n.maxLevel;
+      const color = BRANCH_COLORS[b];
+
+      ctx.fillStyle = !unlocked ? '#1a1a1a' : (maxed ? color : (lvl > 0 ? color + '99' : '#2a2a2a'));
+      drawRoundRect(x, y, NODE_W, NODE_H, 8); ctx.fill();
+      ctx.strokeStyle = !unlocked ? '#333' : color;
+      ctx.lineWidth = maxed ? 3 : 2;
+      drawRoundRect(x, y, NODE_W, NODE_H, 8); ctx.stroke();
+
+      ctx.fillStyle = !unlocked ? '#444' : '#fff';
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText(n.name, x + NODE_W/2, y + 6);
+
+      ctx.fillStyle = !unlocked ? '#333' : '#ddd';
+      ctx.font = '9px system-ui, sans-serif';
+      const desc = n.desc;
+      const words = desc.split(' ');
+      let line = '', ly = y + 20;
+      for (const w of words) {
+        const test = line + w + ' ';
+        if (ctx.measureText(test).width > NODE_W - 12 && line) { ctx.fillText(line, x + NODE_W/2, ly); line = w + ' '; ly += 11; }
+        else line = test;
+      }
+      if (line) ctx.fillText(line, x + NODE_W/2, ly);
+
+      // уровень
+      ctx.fillStyle = !unlocked ? '#444' : color;
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+      ctx.fillText('Ур. ' + lvl + '/' + n.maxLevel, x + 6, y + NODE_H - 6);
+
+      // цена
+      if (!maxed && unlocked) {
+        const cost = getNodeCost(n);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = state.money >= cost ? '#ffe066' : '#e74c3c';
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        ctx.fillText('💰' + formatMoney(cost), x + NODE_W - 6, y + NODE_H - 6);
+      } else if (maxed) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#4caf50';
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        ctx.fillText('MAX', x + NODE_W - 6, y + NODE_H - 6);
+      } else {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#555';
+        ctx.font = 'bold 10px system-ui, sans-serif';
+        ctx.fillText('🔒', x + NODE_W - 6, y + NODE_H - 6);
+      }
+    }
+  }
+  ctx.restore();
+
+  // скроллбар вертикальный
+  drawScrollbar(W - 6, viewY, viewH, state.treeScrollY, Math.max(0, layout.totalH - viewH));
+
+  // подсказка про ветви
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  const legendH = 22;
+  drawRoundRect(pad, H - navH - legendH - 4, W - pad * 2, legendH, 6); ctx.fill();
+  const branchesArr = Object.keys(BRANCH_NAMES);
+  const segW = (W - pad * 2) / branchesArr.length;
+  branchesArr.forEach((b, i) => {
+    ctx.fillStyle = BRANCH_COLORS[b];
+    ctx.beginPath(); ctx.arc(pad + segW * i + 10, H - navH - legendH/2 - 4, 4, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#ccc'; ctx.font = '9px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(BRANCH_NAMES[b], pad + segW * i + 18, H - navH - legendH/2 - 4, segW - 20);
+  });
+}
+
+// ==================== КАТАЛОГ ====================
+function drawCatalog() {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+  ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (isMobile ? 18 : 22) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText('📖 Каталог (' + Object.keys(state.collection).length + '/' + Object.keys(FISH_DB).length + ')', W/2, pad + 6);
+
+  const cols = isMobile ? 2 : 3;
+  const cardW = (W - pad * (cols + 1)) / cols;
+  const cardH = isMobile ? 132 : 140;
+  const startY = pad + (isMobile ? 40 : 50);
+  const ids = Object.keys(FISH_DB);
+  const rows = Math.ceil(ids.length / cols);
+  const totalH = rows * (cardH + pad);
+  state.scrollMaxCatalog = Math.max(0, totalH - (H - 56 - startY - 10));
+  const scrollY = Math.max(-state.scrollMaxCatalog, Math.min(0, state.scrollCatalog));
+  state.scrollCatalog = scrollY;
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, startY, W, H - 56 - startY); ctx.clip();
+  ids.forEach((id, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    const x = pad + col * (cardW + pad);
+    const y = startY + row * (cardH + pad) + scrollY;
+    if (y + cardH < startY - 50 || y > H - 56) return;
+    const fish = FISH_DB[id];
+    const found = !!state.discovered[id];
+    const count = state.collection[id] || 0;
+
+    ctx.fillStyle = found ? '#24404e' : '#172f3d';
+    drawRoundRect(x,y,cardW,cardH,12); ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = found ? '#739b9c' : '#38515b'; ctx.stroke();
+    ellipse(x+cardW/2,y+39,Math.min(49,cardW*.38),24,found ? '#193442' : '#203947');
+    if (found) {
+      drawCatch(id,x+cardW/2,y+38,Math.min(98,cardW*.75));
+      ctx.fillStyle = '#e7d5ab'; ctx.font = 'bold 11px system-ui';
+      ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+      ctx.fillText('×'+count,x+cardW-8,y+7);
+    } else {
+      ctx.fillStyle = '#78929b'; ctx.font = 'bold 22px Georgia';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('?',x+cardW/2,y+38);
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = found ? '#f8ead2' : '#a6b9bd';
+    ctx.font = 'bold 13px system-ui';
+    ctx.fillText(found ? fish.name : 'Не найдено',x+9,y+70,cardW-18);
+    ctx.fillStyle = found ? RARITY_COLORS[fish.rarity] : '#78929b';
+    ctx.font = '11px system-ui';
+    if (found) {
+      ctx.fillText(RARITY_NAMES[fish.rarity],x+9,y+88,cardW-18);
+      ctx.fillStyle = '#c4d2d3';
+      wrapText(fish.desc,x+9,y+104,cardW-18,12);
+    }
+
+  });
+  ctx.restore();
+  drawScrollbar(W - 6, startY, H - 56 - startY, scrollY, state.scrollMaxCatalog);
+}
+
+// ==================== МАГАЗИН ====================
+function drawShop() {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+  ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (isMobile ? 18 : 22) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText('🛒 Магазин', W/2, pad + 6);
+  ctx.fillStyle = '#ffe066'; ctx.font = 'bold ' + (isMobile ? 14 : 16) + 'px system-ui, sans-serif';
+  ctx.fillText('💰 ' + formatMoney(state.money), W/2, pad + (isMobile ? 28 : 32));
+
+  const startY = pad + (isMobile ? 52 : 62);
+  const cardH = isMobile ? 46 : 52;
+  const totalH = SHOP_ITEMS.length * (cardH + 4);
+  state.scrollMaxShop = Math.max(0, totalH - (H - 56 - startY - 10));
+  const scrollY = Math.max(-state.scrollMaxShop, Math.min(0, state.scrollShop));
+  state.scrollShop = scrollY;
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, startY, W, H - 56 - startY); ctx.clip();
+  SHOP_ITEMS.forEach((item, i) => {
+    const y = startY + i * (cardH + 4) + scrollY;
+    if (y + cardH < startY - 20 || y > H - 56) return;
+    const cost = getShopCost(item);
+    const affordable = state.money >= cost;
+    ctx.fillStyle = affordable ? '#284653' : '#1a3442';
+    drawRoundRect(pad, y, W - pad * 2, cardH, 6); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '18px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(item.icon, pad + 8, y + cardH/2);
+    ctx.fillStyle = affordable ? '#fff' : '#666'; ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(item.name, pad + 36, y + 6);
+    ctx.fillStyle = '#aaa'; ctx.font = '9px system-ui, sans-serif';
+    ctx.fillText(item.desc, pad + 36, y + 22, W - pad * 2 - 128);
+    const bought = state.shopPurchases[item.id] || 0;
+    if (bought > 0) { ctx.fillStyle = '#4a7c59'; ctx.font = 'bold 9px system-ui, sans-serif'; ctx.textAlign = 'right'; ctx.fillText('×' + bought, W - pad - 90, y + 6); }
+    const btnW = 80, btnH = 44;
+    const bx = W - pad - btnW - 4, by = y + (cardH - btnH) / 2;
+    ctx.fillStyle = affordable ? '#376b67' : '#263f4d';
+    drawRoundRect(bx, by, btnW, btnH, 5); ctx.fill();
+    ctx.fillStyle = affordable ? '#ffe066' : '#666'; ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('💰' + formatMoney(cost), bx + btnW/2, by + btnH/2);
+  });
+  ctx.restore();
+  drawScrollbar(W - 6, startY, H - 56 - startY, scrollY, state.scrollMaxShop);
+}
+
+// ==================== ТАЙНА ====================
+function storyLines(text,width) {
+  return text.split('\n').flatMap(paragraph => {
+    const lines = [];
+    let line = '';
+    for (const word of paragraph.split(' ')) {
+      const candidate = line ? line+' '+word : word;
+      if (line && ctx.measureText(candidate).width > width) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    lines.push(line);
+    return lines;
+  });
+}
+
+function prologueLayout() {
+  const width = Math.min(W-40,520);
+  return {x:(W-width)/2,width,top:69,buttonY:H-64};
+}
+
+function drawPrologue() {
+  const {x,width,top,buttonY} = prologueLayout();
+  ctx.fillStyle = '#f6dfb4'; ctx.font = 'bold 30px Georgia, serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(PROLOGUE.title,x,20,width);
+  ctx.font = '15px system-ui';
+  const lineHeight = 22;
+  const lines = storyLines(PROLOGUE.text,width-4);
+  const view = buttonY-top-12;
+  state.scrollMaxPrologue = Math.max(0,lines.length*lineHeight-view);
+  state.scrollPrologue = Math.max(-state.scrollMaxPrologue,Math.min(0,state.scrollPrologue));
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x,top,width,view); ctx.clip();
+  ctx.fillStyle = '#edf0e3';
+  lines.forEach((line,i) => ctx.fillText(line,x,top+i*lineHeight+state.scrollPrologue));
+  ctx.restore();
+  drawScrollbar(x+width+6,top,view,state.scrollPrologue,state.scrollMaxPrologue);
+  drawButton('Купить ещё банок',x,buttonY,width,48,true);
+}
+
+function drawLore(showEpilogue = false) {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+  ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (isMobile ? 18 : 22) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText('История', W/2, pad + 6);
+  ctx.fillStyle = '#aaa'; ctx.font = (isMobile ? 11 : 13) + 'px system-ui, sans-serif';
+  ctx.fillText('Ваучеров: ' + state.vouchers + ' | Открыто: ' + state.loreUnlocked + '/5', W/2, pad + (isMobile ? 30 : 34));
+
+  const startY = pad + (isMobile ? 50 : 58);
+  if (state.finaleUnlocked) {
+    const fy = startY;
+    if (!state.finaleChoice) {
+      ctx.fillStyle = 'rgba(255,215,0,0.15)';
+      drawRoundRect(pad, fy, W - pad * 2, 44, 8); ctx.fill();
+      ctx.strokeStyle = '#ffd700'; ctx.lineWidth = 2;
+      drawRoundRect(pad, fy, W - pad * 2, 44, 8); ctx.stroke();
+      ctx.fillStyle = '#ffd700'; ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('Прочитать финал', W/2, fy + 22);
+    } else {
+      const c = FINALE_CHOICES.find(x => x.id === state.finaleChoice);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      drawRoundRect(pad, fy, W - pad * 2, 44, 8); ctx.fill();
+      ctx.fillStyle = '#4caf50'; ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('✓ Выбор сделан: ' + (c ? c.name : '?'), W/2, fy + 22, W-pad*2-12);
+    }
+  }
+
+  const listY = startY + (state.finaleUnlocked ? 54 : 0);
+
+  const finish = FINALE_CHOICES.find(choice => choice.id === state.finaleChoice);
+  const chapters = [
+    { ...PROLOGUE, title: 'Пролог · '+PROLOGUE.title },
+    ...LORE.map((chapter,index) => ({
+      ...chapter, title: (index+1)+'. '+chapter.title,
+      locked: index >= state.loreUnlocked, threshold: STORY_THRESHOLDS[index],
+    })),
+  ];
+  if (finish) chapters.push({title:'Эпилог · '+finish.name,text:finish.epilogue});
+  const columnWidth = Math.min(620,W-pad*2);
+  const columnX = (W-columnWidth)/2;
+  const lineHeight = 19;
+  ctx.font = '14px system-ui';
+  const cards = chapters.map(chapter => {
+    const lines = chapter.locked ? [] : storyLines(chapter.text,columnWidth-28);
+    return {...chapter,lines,height:chapter.locked ? 58 : 51+lines.length*lineHeight};
+  });
+  const totalH = cards.reduce((sum,card) => sum+card.height+9,0);
+  const viewH = H-56-listY;
+  state.scrollMaxLore = Math.max(0,totalH-viewH);
+  if (showEpilogue && finish) state.scrollLore = -(totalH-cards.at(-1).height-9);
+  state.scrollLore = Math.max(-state.scrollMaxLore,Math.min(0,state.scrollLore));
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0,listY,W,viewH); ctx.clip();
+  let y = listY+state.scrollLore;
+  for (const card of cards) {
+    if (y+card.height >= listY && y < listY+viewH) {
+      ctx.fillStyle = card.locked ? '#172c3a' : '#244654';
+      drawRoundRect(columnX,y,columnWidth,card.height,12); ctx.fill();
+      ctx.strokeStyle = '#68878e63'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillStyle = card.locked ? '#b1c2c7' : '#ffe0a6';
+      ctx.font = 'bold 16px Georgia, serif';
+      ctx.fillText(card.title,columnX+14,y+11,columnWidth-28);
+      ctx.font = '14px system-ui';
+      ctx.fillStyle = '#e9efea';
+      if (card.locked) ctx.fillText('Нужно ваучеров: '+card.threshold,columnX+14,y+33,columnWidth-28);
+      else card.lines.forEach((line,i) => ctx.fillText(line,columnX+14,y+37+i*lineHeight));
+    }
+    y += card.height+9;
+  }
+  ctx.restore();
+  drawScrollbar(W-6,listY,viewH,state.scrollLore,state.scrollMaxLore);
+
+}
+
+// ==================== ФИНАЛ ====================
+function finaleLayout() {
+  const pad = Math.min(20, W * 0.05);
+  const sideBySide = W >= 500 && H < 520;
+  const btnH = 56;
+  const btnX = sideBySide ? W * 0.52 : pad;
+  const btnW = W - pad - btnX;
+  const btnY = sideBySide ? (H - 184) / 2 : H - pad - 184;
+  return { pad, sideBySide, btnH, btnX, btnW, btnY };
+}
+
+function drawFinaleScreen() {
+  const { pad, sideBySide, btnH, btnX, btnW, btnY } = finaleLayout();
+  const isMobile = W < 600;
+  ctx.fillStyle = 'rgba(0,0,0,0.9)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#ffd700'; ctx.font = 'bold ' + (isMobile ? 22 : 28) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.fillText('Последний шлюз', sideBySide ? btnX/2 : W/2, pad + 12, sideBySide ? btnX-pad*2 : W-pad*2);
+  ctx.fillStyle = '#ddd'; ctx.font = (isMobile ? 12 : 14) + 'px system-ui, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  wrapText(FINALE_TEXT, pad, pad + 52, sideBySide ? btnX - pad * 2 : W - pad * 2, isMobile ? 16 : 18);
+  FINALE_CHOICES.forEach((c, i) => {
+    const y = btnY + i * (btnH + 8);
+    ctx.fillStyle = c.color;
+    drawRoundRect(btnX, y, btnW, btnH, 10); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold ' + (isMobile ? 14 : 16) + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(c.name, btnX + btnW / 2, y + 8, btnW - 16);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = (isMobile ? 11 : 12) + 'px system-ui, sans-serif';
+    ctx.fillText(c.desc, btnX + btnW / 2, y + 28, btnW - 16);
+    ctx.fillStyle = '#ffe066'; ctx.font = 'bold ' + (isMobile ? 10 : 11) + 'px system-ui, sans-serif';
+    ctx.fillText('🎁 ' + c.reward, btnX + btnW / 2, y + 44, btnW - 16);
+  });
+}
+
+// ==================== НИЖНЯЯ ПАНЕЛЬ ====================
+function drawBottomNav() {
+
+  const y = H - 56;
+  const tabs = [
+    ['game','Игра'], ['catalog','Каталог'], ['tree','Навыки'], ['shop','Магазин'], ['lore','История'],
+  ];
+  ctx.fillStyle = '#101f2c'; ctx.fillRect(0,y,W,56);
+  ctx.fillStyle = '#607f86'; ctx.fillRect(0,y,W,1);
+  const tw = W / tabs.length;
+  tabs.forEach(([id,label],i) => {
+    const active = state.screen === id;
+    const center = i * tw + tw/2;
+    if (active) {
+      ctx.fillStyle = '#2c4958'; drawRoundRect(center-tw*.43,y+4,tw*.86,48,11); ctx.fill();
+    }
+    const ink = active ? '#f3d39c' : '#a5bfc7';
+    ctx.save();
+    ctx.translate(center-11,y+8); ctx.scale(.92,.92);
+    ctx.strokeStyle = ink; ctx.lineWidth = 1.7; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.stroke(NAV_PATHS[i]);
+    ctx.restore();
+    ctx.fillStyle = ink; ctx.font = (active ? 'bold ' : '') + '11px system-ui';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(label,center,y+33,tw-6);
+  });
+
+}
+
+// ==================== ГЛАВНЫЙ DRAW ====================
+function clipPosition({pad,tierY}) {
+  return {x:W-pad-52,y:Math.max(pad+48,tierY-55)};
+}
+
+function drawClip(layout) {
+  const {x,y} = clipPosition(layout);
+  const reduced = reducedMotion?.matches;
+  const bob = reduced ? 0 : Math.sin(effectTime*3)*2;
+  const talking = clip.time > 0;
+  const blink = !reduced && effectTime%4.4 > 4.23;
+  ellipse(x+26,y+48,25,5,'#08162288');
+  ctx.save();
+  ctx.translate(x+4,y+bob);
+  ctx.rotate(-.08);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#111d26'; ctx.lineWidth = 9;
+  ctx.stroke(clipWire);
+  const copper = ctx.createLinearGradient(10,9,38,33);
+  copper.addColorStop(0,'#ffe0a2'); copper.addColorStop(.55,'#c47f57'); copper.addColorStop(1,'#ffb888');
+  ctx.strokeStyle = copper; ctx.lineWidth = 5.2;
+  ctx.stroke(clipWire);
+  ellipse(14,17,5.6,blink ? 1.5 : 6,'#fff0cf');
+  ellipse(28,16,5.4,blink ? 1.5 : 5.7,'#fff0cf');
+  if (!blink) {
+    ellipse(13,17,2.1,2.8,'#273340');
+    ellipse(26.6,16,2.1,2.8,'#273340');
+  }
+  ctx.strokeStyle = '#26323a'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(17,24); ctx.quadraticCurveTo(22,talking ? 31 : 28,25,23); ctx.stroke();
+  ctx.restore();
+
+  if (!talking) {
+    ellipse(x+43,y+8,8,8,'#294f5b');
+    ctx.fillStyle = '#f6daa4'; ctx.font = 'bold 12px system-ui';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('?',x+43,y+8);
+    return;
+  }
+
+  const width = Math.min(179,layout.compact ? Math.max(125,(W-layout.canW)/2-72) : W*.50);
+  const height = 100;
+  const horizontal = layout.compact;
+  const bx = horizontal ? x-width-8 : W-layout.pad-width;
+  const by = horizontal ? Math.max(layout.pad+2,Math.min(y-13,layout.tierY-height-3)) : Math.max(56,y-height-7);
+  ctx.save();
+  ctx.globalAlpha = reduced ? 1 : Math.min(1,clip.time*3);
+  ctx.fillStyle = '#0c1a2470'; drawRoundRect(bx,by+3,width,height,11); ctx.fill();
+  ctx.fillStyle = '#f4e4c4'; drawRoundRect(bx,by,width,height,11); ctx.fill();
+  ctx.beginPath();
+  if (horizontal) {
+    ctx.moveTo(bx+width-1,by+65); ctx.lineTo(x+2,Math.max(by+69,y+15)); ctx.lineTo(bx+width-1,by+77);
+  } else {
+    ctx.moveTo(x+18,by+height-1); ctx.lineTo(x+23,by+height+8); ctx.lineTo(x+31,by+height-1);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#6e4a3e'; ctx.font = 'bold 11px system-ui';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText('Скрепыш',bx+10,by+8);
+  ctx.fillStyle = '#1e3341'; ctx.font = '12px system-ui';
+  wrapText(clip.text,bx+10,by+25,width-20,13);
+  ctx.restore();
+}
+
+function drawCanEffects() {
+  const {pad,canY,canH} = gameLayout();
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0,0,W,H-56); ctx.clip();
+  if (!reducedMotion?.matches) {
+    for (const ring of ripples) {
+      const t = ring.life/.48;
+      ctx.globalAlpha = (1-t)**2*.52;
+      ctx.lineWidth = 2.4*(1-t)+.3;
+      ctx.strokeStyle = ring.color;
+      const radius = ring.radius*(.65+1.05*t);
+      ctx.beginPath(); ctx.ellipse(ring.x,ring.y,radius,radius*.7,0,0,Math.PI*2); ctx.stroke();
+    }
+    for (const p of particles) {
+      const t = 1-p.life/p.duration;
+      ctx.globalAlpha = Math.min(1,p.life/p.duration*1.8);
+      ctx.fillStyle = p.color; ctx.strokeStyle = p.color;
+      ctx.save();
+      ctx.translate(p.x,p.y);
+      ctx.rotate(p.spin*t);
+      ctx.beginPath();
+      if (p.kind === 'rare') {
+        ctx.moveTo(-5,0); ctx.lineTo(-1,-1); ctx.lineTo(0,-6);
+        ctx.lineTo(1,-1); ctx.lineTo(5,0); ctx.lineTo(1,1);
+        ctx.lineTo(0,6); ctx.lineTo(-1,1); ctx.closePath(); ctx.fill();
+      } else if (p.kind === 'hit') {
+        ctx.lineWidth = 1.5;
+        ctx.moveTo(0,0); ctx.lineTo(-p.vx*.028,-p.vy*.028); ctx.stroke();
+      } else {
+        ctx.fillRect(-2,-2,4,4);
+      }
+      ctx.restore();
+    }
+    for (const coin of coins) {
+      if (coin.age < 0) continue;
+      const t = coin.age/.59;
+      const lift = Math.sin(t*Math.PI);
+      const x = W/2 + (pad+20-W/2)*t + coin.bend*lift;
+      const y = (canY+canH*.48)*(1-t)+(pad+13)*t-26*lift;
+      const rx = 2.1+Math.abs(Math.cos(t*18+coin.spin))*3.8;
+      ctx.globalAlpha = Math.min(1,t*10,(1-t)*5);
+      ellipse(x,y,rx,6,'#a86724');
+      ellipse(x-1,y-1,rx*.83,4.7,'#ffdc8a');
+      ellipse(x-1,y-1,rx*.40,2.7,'#dc9f4b');
+    }
+    if (flash > 0) {
+      ctx.globalAlpha = flash*.08; ctx.fillStyle = '#ffe4a0'; ctx.fillRect(0,0,W,H-56);
+    }
+  }
+  for (const p of popups) {
+    ctx.globalAlpha = Math.min(1,p.life/.28);
+    ctx.font = 'bold 19px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#162632'; drawRoundRect(p.x-42,p.y-14,84,28,8); ctx.fill();
+    ctx.fillStyle = p.color; ctx.fillText(p.text,p.x,p.y,77);
+  }
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#284956'); grad.addColorStop(.57, '#193443'); grad.addColorStop(1, '#101e2b');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+
+  if (state.screen === 'prologue') { drawPrologue(); return; }
+
+  if (state.screen === 'game') {
+    const layout = gameLayout();
+    drawCanStage(layout);
+    drawCatchPile(layout);
+    drawGame();
+  }
+  else if (state.screen === 'catalog') drawCatalog();
+  else if (state.screen === 'tree') drawTree();
+  else if (state.screen === 'shop') drawShop();
+  else if (state.screen === 'lore') drawLore();
+
+  if (state.screen === 'game') {
+    drawCanEffects();
+    drawClip(gameLayout());
+  }
+
+  toasts.forEach((t, i) => {
+    ctx.globalAlpha = Math.min(1, t.t);
+    ctx.fillStyle = 'rgba(0,0,0,0.85)';
+    const tw = Math.min(W - 40, 340);
+    drawRoundRect(W/2 - tw/2, 80 + i * 44, tw, 36, 8); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(t.text, W/2, 80 + i * 44 + 18, tw - 16);
+  });
+  ctx.globalAlpha = 1;
+
+  if (state.screen === 'finale') drawFinaleScreen();
+  else drawBottomNav();
+}
+
+// ==================== ВВОД ====================
+function getActiveScrollRef() {
+  switch (state.screen) {
+    case 'catalog': return { ref: 'scrollCatalog', max: 'scrollMaxCatalog' };
+    case 'shop': return { ref: 'scrollShop', max: 'scrollMaxShop' };
+    case 'prologue': return { ref: 'scrollPrologue', max: 'scrollMaxPrologue' };
+    case 'lore': return { ref: 'scrollLore', max: 'scrollMaxLore' };
+    case 'tree': return { ref: 'treeScrollY', max: null };
+  }
+  return null;
+}
+
+function handleTap(clientX, clientY) {
+  initAudio();
+
+  if (state.screen === 'prologue') {
+    const {x,width,buttonY} = prologueLayout();
+    if (clientX >= x && clientX <= x+width && clientY >= buttonY && clientY <= buttonY+48) {
+      state.introSeen = true;
+      state.screen = 'game';
+      save();
+    }
+    return;
+  }
+
+  if (state.screen === 'finale') {
+    const { btnX, btnW, btnY, btnH } = finaleLayout();
+    FINALE_CHOICES.forEach((c, i) => {
+      const y = btnY + i * (btnH + 8);
+      if (clientX >= btnX && clientX <= btnX + btnW && clientY >= y && clientY <= y + btnH) {
+        chooseFinale(c.id);
+        state.screen = 'lore';
+        drawLore(true);
+        save();
+        showToast('Финал завершён: ' + c.name);
+      }
+    });
+    return;
+  }
+
+  const navH = 56;
+  if (clientY >= H - navH) {
+    const tw = W / 5;
+    const idx = Math.floor(clientX / tw);
+    const tabs = ['game', 'catalog', 'tree', 'shop', 'lore'];
+    if (tabs[idx]) { state.screen = tabs[idx]; save(); }
+    return;
+  }
+
+  if (state.screen === 'shop') { handleShopTap(clientX, clientY); return; }
+
+  if (state.screen === 'lore' && state.finaleUnlocked && !state.finaleChoice) {
+    const pad = Math.min(12, W * 0.03);
+    const isMobile = W < 600;
+    const startY = pad + (isMobile ? 50 : 58);
+    if (clientX >= pad && clientX <= W - pad && clientY >= startY && clientY <= startY + 44) {
+      state.screen = 'finale';
+      return;
+    }
+  }
+
+  if (state.screen === 'tree') { handleTreeTap(clientX, clientY); return; }
+
+  if (state.screen !== 'game') return;
+
+  const pad = Math.min(12, W * 0.03);
+  if (clientX >= W-pad-44 && clientX <= W-pad && clientY >= pad && clientY <= pad+44) {
+    setSound(!soundEnabled);
+    return;
+  }
+
+  const { bottomY, btnH, tierH, tierY, fullW, tierBtnW, canY, canW, canH, pickleY, compact } = gameLayout();
+
+  const mascot = clipPosition({pad,tierY});
+  if (clientX >= mascot.x && clientX <= mascot.x+52 && clientY >= mascot.y && clientY <= mascot.y+51) {
+    clipSays('idle',true);
+    return;
+  }
+  const canX = (W - canW) / 2;
+
+  if (state.currentCan) {
+    if (!state.currentCan.opened) {
+      if (clientX >= canX && clientX <= canX + canW && clientY >= canY && clientY <= canY + canH) { tapCan(); return; }
+      if (state.pickles > 0 && clientX >= pad && clientX <= pad + 82 && clientY >= pickleY && clientY <= pickleY + 44) { usePickle(); return; }
+    } else if (clientX >= canX && clientX <= canX + canW && clientY >= canY && clientY <= canY + canH) { sellLoot(); return; }
+  }
+
+  if (clientX >= pad && clientX <= pad+fullW && clientY >= bottomY && clientY <= bottomY+btnH) {
+    if (!state.currentCan) {
+      const purchaseLayout = {pad,fullW};
+      if (clientX >= batchControls(purchaseLayout,0).buyX) buyCan();
+      else {
+        const index = BATCH_SIZES.findIndex((_, i) => {
+          const {x,size} = batchControls(purchaseLayout,i);
+          return clientX >= x && clientX <= x+size;
+        });
+        if (index >= 0) { state.batchSize = BATCH_SIZES[index]; save(); }
+      }
+    } else if (state.currentCan.opened) sellLoot();
+    else tapCan();
+    return;
+  }
+
+  for (let i = 0; i < TIERS.length; i++) {
+    const tx = pad + i * (tierBtnW + pad);
+    const unlocked = i === 0 || state.canOpenCounts[i-1] >= 5;
+    if (unlocked && clientX >= tx && clientX <= tx + tierBtnW && clientY >= tierY && clientY <= tierY + tierH) {
+      state.selectedTier = i; save(); return;
+    }
+  }
+}
+
+function handleShopTap(clientX, clientY) {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+  const startY = pad + (isMobile ? 52 : 62);
+  const cardH = isMobile ? 46 : 52;
+  if (clientY < startY || clientY >= H - 56) return;
+  const scrollY = state.scrollShop;
+  SHOP_ITEMS.forEach((item, i) => {
+    const y = startY + i * (cardH + 4) + scrollY;
+    const btnW = 80, btnH = 44;
+    const bx = W - pad - btnW - 4, by = y + (cardH - btnH) / 2;
+    if (clientX >= bx && clientX <= bx + btnW && clientY >= by && clientY <= by + btnH) buyShopItem(item);
+  });
+}
+
+function handleTreeTap(clientX, clientY) {
+  const pad = Math.min(12, W * 0.03);
+  const isMobile = W < 600;
+  const navH = 56;
+  const headerH = isMobile ? 50 : 60;
+  const viewY = headerH + pad;
+  if (clientY < viewY || clientY >= H - navH - 28) return;
+
+  const layout = getTreeLayout();
+  const offY = viewY + state.treeScrollY;
+  const offX = state.treeScrollX;
+
+  for (const b of layout.branches) {
+    for (const n of TREE[b]) {
+      const p = layout.positions[n.id];
+      const x = p.x + pad + offX;
+      const y = p.y + offY;
+      if (clientX >= x && clientX <= x + NODE_W && clientY >= y && clientY <= y + NODE_H) {
+        buyNode(n);
+        return;
+      }
+    }
+  }
+}
+
+
+function clampTreeScroll(layout, viewH) {
+  const pad = Math.min(12, W * 0.03);
+  state.treeScrollX = Math.max(-Math.max(0, layout.totalW + pad * 2 - W), Math.min(0, state.treeScrollX));
+  state.treeScrollY = Math.max(-Math.max(0, layout.totalH - viewH), Math.min(0, state.treeScrollY));
+}
+
+function scrollScreen(dx, dy) {
+  const refs = getActiveScrollRef();
+  if (!refs) return;
+  state[refs.ref] += dy;
+  if (state.screen === 'tree') {
+    state.treeScrollX += dx;
+    const viewY = (W < 600 ? 50 : 60) + Math.min(12, W * 0.03);
+    clampTreeScroll(getTreeLayout(), H - 56 - 28 - viewY);
+  } else {
+    state[refs.ref] = Math.max(-state[refs.max], Math.min(0, state[refs.ref]));
+  }
+}
+
+function pointerPosition(event) {
+  const bounds = canvas.getBoundingClientRect();
+  return {
+    x: (event.clientX - bounds.left) * W / bounds.width,
+    y: (event.clientY - bounds.top) * H / bounds.height,
+  };
+}
+
+let gesture = null;
+canvas.addEventListener('pointerdown', event => {
+  if (gesture || !event.isPrimary || event.button !== 0) return;
+  const point = pointerPosition(event);
+  gesture = { id: event.pointerId, start: point, last: point, moved: false, screen: state.screen };
+  canvas.setPointerCapture(event.pointerId);
+});
+
+canvas.addEventListener('pointermove', event => {
+  if (gesture?.id !== event.pointerId || gesture.screen !== state.screen) return;
+  const point = pointerPosition(event);
+  if (!gesture.moved && Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) < 9) return;
+  gesture.moved = true;
+  if (gesture.start.y < H - 56) scrollScreen(point.x - gesture.last.x, point.y - gesture.last.y);
+  gesture.last = point;
+});
+
+canvas.addEventListener('pointerup', event => {
+  if (gesture?.id !== event.pointerId) return;
+  const point = pointerPosition(event);
+  if (!gesture.moved && gesture.screen === state.screen &&
+      Math.hypot(point.x - gesture.start.x, point.y - gesture.start.y) < 9 &&
+      point.x >= 0 && point.x < W && point.y >= 0 && point.y < H) handleTap(point.x, point.y);
+  gesture = null;
+});
+
+function clearGesture(event) {
+  if (gesture?.id === event.pointerId) gesture = null;
+}
+canvas.addEventListener('pointercancel', clearGesture);
+canvas.addEventListener('lostpointercapture', clearGesture);
+canvas.addEventListener('wheel', event => {
+  if (!getActiveScrollRef()) return;
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? H : 1;
+  const horizontal = event.shiftKey && !event.deltaX;
+  scrollScreen(-(horizontal ? event.deltaY : event.deltaX) * unit, horizontal ? 0 : -event.deltaY * unit);
+}, { passive: false });
+
+// ==================== ЦИКЛ ====================
+let lastTime = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - lastTime) / 1000);
+  lastTime = now;
+  updateAutomation(dt); updateEffects(dt); draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+setInterval(save, 5000);
+window.addEventListener('pagehide', save);
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+checkDaily();
+</script>
+</body>
+</html>
