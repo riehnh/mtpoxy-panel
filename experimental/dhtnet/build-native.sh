@@ -29,6 +29,7 @@ LIBS=$(pkg-config --libs --static opendht libpjproject | sed 's/-lstdc++//g')
  -L"$PREFIX/lib" -Wl,--start-group -ldhtnet $LIBS -lfmt -lnatpmp -lupnp -lixml -Wl,--end-group \
  -Wl,-z,max-page-size=16384 -Wl,--no-undefined -lc++_shared -llog -landroid \
  -o "$BUILD_DIR/bridge/libyoxydht.so"
+"$STRIP" --strip-unneeded "$BUILD_DIR/bridge/libyoxydht.so"
 cp "$BUILD_DIR/bridge/libyoxydht.so" "$ROOT_DIR/dht-native/lib/arm64-v8a/"
 cp "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$ROOT_DIR/dht-native/lib/arm64-v8a/"
 "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$BUILD_DIR/bridge/libyoxydht.so"

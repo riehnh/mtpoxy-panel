@@ -1,0 +1,7 @@
+DHTNet transport: GPL-3.0-or-later, Savoir-faire Linux and contributors.
+DHTNet commit 1f1e277ef4af292d660e5c2e45be8ce5a9f3ef49.
+Jami contrib commit 556656b39b31e225ca010ce16daa3ae3bc16e415.
+OpenDHT 4.4.99; GnuTLS 3.8.13; Nettle 4.0; GMP 6.3.0; pjproject SFL fork; LibreSSL 4.3.2 and dependencies.
+Sources, original notices, build rules and patches are included in the accompanying Source.zip.
+The complete combined Android test application is distributed under GPLv3-or-later.
+Android NDK 27.2.12479018 libc++_shared uses Apache-2.0 with LLVM exceptions; its original notice is included.

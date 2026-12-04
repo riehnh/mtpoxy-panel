@@ -1,0 +1,11 @@
+{
+  "dhtnet_commit": "1f1e277ef4af292d660e5c2e45be8ce5a9f3ef49",
+  "jami_contrib_commit": "556656b39b31e225ca010ce16daa3ae3bc16e415",
+  "ndk": "27.2.12479018",
+  "abi": "arm64-v8a",
+  "api": 26,
+  "workflow_run": 47397879321,
+  "artifact_sha256": "cb9106018b59735c64bc18c30c54c989d8e74fef78b1faedfcab34b7018aea60",
+  "libyoxydht_stripped_sha256": "d0c34d374ccb0a2ec5ed5cc3c749e953890fdc38d2a565c72c1d9f78ceccaec0",
+  "stripping": "llvm-strip --strip-unneeded (NDK r27c)"
+}
