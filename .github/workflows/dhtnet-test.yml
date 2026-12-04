@@ -2,6 +2,9 @@ name: DHTNet experimental native build
 on:
   push:
     branches: [test/dhtnet-native]
+    paths:
+      - experimental/dhtnet/yoxy_dht.cpp
+      - experimental/dhtnet/build-native.sh
   workflow_dispatch:
 permissions:
   contents: read

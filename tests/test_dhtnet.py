@@ -2,13 +2,16 @@ import importlib.util
 from pathlib import Path
 import unittest
 from unittest.mock import patch
-import dhtnet_control
 
 spec = importlib.util.spec_from_file_location('telegram_gateway', Path(__file__).resolve().parents[1]/'experimental/dhtnet/telegram_gateway.py')
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 
 class DhtTest(unittest.TestCase):
+    def setUp(self):
+        global dhtnet_control
+        import dhtnet_control
+
     def test_gateway_only_accepts_telegram(self):
         for address in ['149.154.167.51', '91.108.4.1', '91.105.192.1']:
             self.assertTrue(gateway.permitted(address, 443))
