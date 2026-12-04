@@ -8,11 +8,29 @@
 #include <atomic>
 #include <thread>
 #include <fstream>
+#include <opendht/logger.h>
+#include <mutex>
 using namespace dhtnet;
 namespace {
 std::atomic<int> channels{0}, phase{0}, status4{0}, status6{0};
 std::atomic<unsigned long long> received{0}, sent{0};
 std::string lastError;
+std::mutex eventsMutex;
+std::deque<std::string> events;
+std::atomic<int> tlsReady{0};
+void record(dht::log::source_loc loc,dht::log::LogLevel level,std::string_view,std::string&& message){
+ std::string kind;
+ if(message.find("Sending connection request")!=std::string::npos)kind="request-sent";
+ else if(message.find("Sent connection request.")!=std::string::npos)kind=message.find("failed")!=std::string::npos?"request-put-failed":"request-put-ok";
+ else if(message.find("Received request answer")!=std::string::npos||message.find("New response received")!=std::string::npos)kind="peer-answer";
+ else if(message.find("No valid certificate")!=std::string::npos)kind="certificate-missing";
+ else if(message.find("Start TLS")!=std::string::npos)kind="tls-start";
+ else if(message.find("ICE negotiation")!=std::string::npos)kind="ice-negotiation";
+ else if(level!=dht::log::LogLevel::debug)kind="warning-or-error";
+ if(kind.empty())return;
+ std::lock_guard lock(eventsMutex);events.push_back(kind+"@"+std::string(loc.file)+":"+std::to_string(loc.line));if(events.size()>10)events.pop_front();
+}
+
 struct Pipe: std::enable_shared_from_this<Pipe> {
  std::shared_ptr<asio::ip::tcp::socket> tcp;
  std::shared_ptr<ChannelSocket> channel;
@@ -32,6 +50,7 @@ struct Pipe: std::enable_shared_from_this<Pipe> {
 struct Engine {
  std::shared_ptr<asio::io_context> io=std::make_shared<asio::io_context>();
  asio::executor_work_guard<asio::io_context::executor_type> work=asio::make_work_guard(*io);
+ std::shared_ptr<Logger> logger=std::make_shared<Logger>(dht::log::LogMethod(record));
  std::shared_ptr<tls::CertificateStore> store;
  std::shared_ptr<IceTransportFactory> ice;
  std::shared_ptr<ConnectionManager> manager;
@@ -43,9 +62,10 @@ struct Engine {
   setenv("DHTNET_CACHE_DIR",root,1);std::filesystem::path dir(root);
   dht::crypto::Identity identity(std::make_unique<dht::crypto::PrivateKey>(fileutils::loadFile(dir/"client.pem")),std::make_unique<dht::crypto::Certificate>(fileutils::loadFile(dir/"client.crt")));
   peer=std::make_shared<dht::crypto::Certificate>(fileutils::loadFile(dir/"server.crt"));
-  store=std::make_shared<tls::CertificateStore>(dir/"certStore",nullptr);ice=std::make_shared<IceTransportFactory>(nullptr);
-  auto config=connectionManagerConfig(identity,bootstrap,nullptr,store,io,ice,turn,user,pass,realm,false);
+  store=std::make_shared<tls::CertificateStore>(dir/"certStore",logger);store->pinCertificate(peer);store->pinCertificate(identity.second);ice=std::make_shared<IceTransportFactory>(logger);
+  auto config=connectionManagerConfig(identity,bootstrap,logger,store,io,ice,turn,user,pass,realm,false);
   config->upnpEnabled=false;config->stunEnabled=stun && *stun;config->stunServer=stun?stun:"";config->dht->setOnStatusChanged([](auto a,auto b){status4=static_cast<int>(a);status6=static_cast<int>(b);});config->legacyMode=LegacyMode::Enabled;manager=std::make_shared<ConnectionManager>(std::move(config));manager->dhtStarted();
+  manager->onNewDeviceConnection([](const std::shared_ptr<dht::crypto::Certificate>&){tlsReady=1;});
   manager->onICERequest([this](const DeviceId& id){return id==peer->getLongId();});
   manager->onChannelRequest([](const std::shared_ptr<dht::crypto::Certificate>&,const std::string&){return false;});
   listener=std::make_unique<asio::ip::tcp::acceptor>(*io,asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"),port));accept();thread=std::thread([this]{try{io->run();}catch(const std::exception& e){lastError=e.what();}});thread.detach();
@@ -62,4 +82,5 @@ extern "C" __attribute__((visibility("default"))) unsigned long long yoxy_dht_tx
 extern "C" __attribute__((visibility("default"))) void yoxy_dht_network_changed(){if(engine && engine->manager)engine->manager->connectivityChanged();}
 
 extern "C" __attribute__((visibility("default"))) int yoxy_dht_start_v2(const char* root,const char* bootstrap,const char* stun,const char* turn,const char* user,const char* pass,const char* realm,int port){try{if(engine)return -2;engine=new Engine;engine->start(root,bootstrap,stun,turn,user,pass,realm,port);return 0;}catch(const std::exception& e){lastError=e.what();return -1;}}
-extern "C" __attribute__((visibility("default"))) const char* yoxy_dht_status(){thread_local std::string text;text="phase="+std::to_string(phase.load())+"; DHT4="+std::to_string(status4.load())+"; DHT6="+std::to_string(status6.load())+"; channels="+std::to_string(channels.load());return text.c_str();}
+extern "C" __attribute__((visibility("default"))) const char* yoxy_dht_status(){thread_local std::string text;text="phase="+std::to_string(phase.load())+"; DHT4="+std::to_string(status4.load())+"; DHT6="+std::to_string(status6.load())+"; channels="+std::to_string(channels.load())+"; TLS="+std::to_string(tlsReady.load());{std::lock_guard lock(eventsMutex);for(const auto& e:events)text+="\n"+e;}return text.c_str();}
+
