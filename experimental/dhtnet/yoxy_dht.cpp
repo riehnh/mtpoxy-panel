@@ -64,6 +64,10 @@ struct Engine {
   peer=std::make_shared<dht::crypto::Certificate>(fileutils::loadFile(dir/"server.crt"));
   store=std::make_shared<tls::CertificateStore>(dir/"certStore",logger);store->pinCertificate(peer);store->pinCertificate(identity.second);ice=std::make_shared<IceTransportFactory>(logger);
   auto config=connectionManagerConfig(identity,bootstrap,logger,store,io,ice,turn,user,pass,realm,false);
+  // OpenDHT 4 announces certificates under the long-key hash. Older dnc
+  // peers still discover them at the SHA-1 key ID. Publish the same signed
+  // public certificate there too; authentication and trust checks stay intact.
+  config->dht->put(identity.second->getId(),dht::Value{dht::CERTIFICATE_TYPE,*identity.second,1},[](bool ok){std::lock_guard lock(eventsMutex);events.push_back(ok?"legacy-certificate-published":"legacy-certificate-publish-failed");if(events.size()>10)events.pop_front();},{},true);
   config->upnpEnabled=false;config->stunEnabled=stun && *stun;config->stunServer=stun?stun:"";config->dht->setOnStatusChanged([](auto a,auto b){status4=static_cast<int>(a);status6=static_cast<int>(b);});config->legacyMode=LegacyMode::Enabled;manager=std::make_shared<ConnectionManager>(std::move(config));manager->dhtStarted();
   manager->onNewDeviceConnection([](const std::shared_ptr<dht::crypto::Certificate>&){tlsReady=1;});
   manager->onICERequest([this](const DeviceId& id){return id==peer->getLongId();});
