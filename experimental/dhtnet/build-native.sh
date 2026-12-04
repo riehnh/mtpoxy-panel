@@ -36,3 +36,4 @@ cp "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-l
 cd "$ROOT_DIR"
 tar czf dht-native/upstream-sources.tar.gz -C "$BUILD_DIR/jami-daemon-556656b39b31e225ca010ce16daa3ae3bc16e415" contrib/src contrib/tarballs
 sha256sum dht-native/lib/arm64-v8a/* > dht-native/SHA256SUMS
+
