@@ -9,6 +9,7 @@
 #include <thread>
 #include <fstream>
 #include <opendht/logger.h>
+#include <opendht/securedht.h>
 #include <mutex>
 using namespace dhtnet;
 namespace {
