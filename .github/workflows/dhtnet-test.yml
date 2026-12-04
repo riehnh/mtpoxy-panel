@@ -19,6 +19,11 @@ jobs:
           echo "59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc  $RUNNER_TEMP/ndk.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
           echo "ANDROID_NDK=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: ${{ runner.temp }}/yoxy-dht-native
+          key: dhtnet-arm64-556656b39b-r27c-v1
       - name: Build authenticated DHTNet transport (ARM64)
         run: bash experimental/dhtnet/build-native.sh
       - uses: actions/upload-artifact@v4
@@ -26,3 +31,9 @@ jobs:
           name: yoxy-dhtnet-arm64
           path: dht-native/
           if-no-files-found: error
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/yoxy-dht-native
+          key: dhtnet-arm64-556656b39b-r27c-v1

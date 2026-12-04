@@ -46,7 +46,7 @@ struct Engine {
   store=std::make_shared<tls::CertificateStore>(dir/"certStore",nullptr);ice=std::make_shared<IceTransportFactory>(nullptr);
   auto config=connectionManagerConfig(identity,bootstrap,nullptr,store,io,ice,"","","","",false);
   config->legacyMode=LegacyMode::Enabled;manager=std::make_shared<ConnectionManager>(std::move(config));manager->dhtStarted();
-  manager->onICERequest([](const DeviceId&){return false;});
+  manager->onICERequest([this](const DeviceId& id){return id==peer->getLongId();});
   manager->onChannelRequest([](const std::shared_ptr<dht::crypto::Certificate>&,const std::string&){return false;});
   listener=std::make_unique<asio::ip::tcp::acceptor>(*io,asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"),port));accept();thread=std::thread([this]{try{io->run();}catch(const std::exception& e){lastError=e.what();}});thread.detach();
  }
