@@ -5,7 +5,7 @@ mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 curl -fsSL --retry 3 https://codeload.github.com/savoirfairelinux/jami-daemon/tar.gz/556656b39b31e225ca010ce16daa3ae3bc16e415 -o jami.tar.gz
 tar xf jami.tar.gz
-export ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018"
+export ANDROID_NDK="${ANDROID_NDK:-${ANDROID_HOME:-/opt/android-sdk}/ndk/27.2.12479018}"
 export ANDROID_ABI=arm64-v8a ANDROID_API=26
 export CMAKE_BUILD_PARALLEL_LEVEL=2
 export PATH="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
