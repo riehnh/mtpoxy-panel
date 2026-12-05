@@ -1,0 +1,42 @@
+name: DHTNet experimental native build
+on:
+  push:
+    branches: [test/dhtnet-native]
+    paths:
+      - experimental/dhtnet/yoxy_dht.cpp
+      - experimental/dhtnet/build-native.sh
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config cmake ninja-build git curl unzip xz-utils autoconf automake libtool gettext autopoint bison flex yasm python3 libgnutls28-dev nettle-dev libargon2-dev libfmt-dev libjsoncpp-dev libasio-dev libmsgpack-cxx-dev libyaml-cpp-dev libnatpmp-dev libupnp-dev libhttp-parser-dev libssl-dev libunistring-dev zlib1g-dev
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+          echo "59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc  $RUNNER_TEMP/ndk.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: ${{ runner.temp }}/yoxy-dht-native
+          key: dhtnet-arm64-556656b39b-r27c-v1
+      - name: Build authenticated DHTNet transport (ARM64)
+        run: bash experimental/dhtnet/build-native.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yoxy-dhtnet-arm64
+          path: dht-native/
+          if-no-files-found: error
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/yoxy-dht-native
+          key: dhtnet-arm64-556656b39b-r27c-v1

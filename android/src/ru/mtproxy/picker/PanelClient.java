@@ -116,7 +116,7 @@ final class PanelClient {
     }
 
     JSONObject call(String endpoint, JSONObject payload) throws Exception {
-        if (!endpoint.matches("[a-z]+")) throw new IllegalArgumentException("Неверный запрос панели");
+        if (!PanelEndpoint.valid(endpoint)) throw new IllegalArgumentException("Неверный запрос панели");
         untrusted = null;
         HttpsURLConnection connection = (HttpsURLConnection) new java.net.URL(origin + "/manage/api/" + endpoint).openConnection();
         try {

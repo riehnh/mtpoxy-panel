@@ -58,6 +58,21 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return headers['Set-Cookie'].split(';')[0], body['csrf']
 
+    def test_dhtnet_requires_session_and_csrf(self):
+        for path, data in [('dhtnet', None), ('dhtnet', {'action': 'start'}), ('dhtnet/enroll', {}), ('dhtnet/transport', {})]:
+            self.assertEqual(self.call(path, data)[0], 401)
+        cookie, csrf = self.login()
+        self.assertEqual(self.call('dhtnet', {'action': 'start'}, cookie=cookie)[0], 403)
+        with patch('server.dhtnet_control.status', return_value={'active': False, 'installed': True}):
+            self.assertEqual(self.call('dhtnet', cookie=cookie)[2]['installed'], True)
+        self.assertEqual(self.call('dhtnet/transport', {}, cookie=cookie)[0], 403)
+        with patch('server.dhtnet_control.transport', return_value={'active': True, 'stun': '203.0.113.1:3479'}) as transport:
+            self.assertEqual(self.call('dhtnet/transport', {}, cookie=cookie, csrf=csrf)[2]['stun'], '203.0.113.1:3479')
+            transport.assert_called_once()
+        with patch('server.dhtnet_control.enroll', return_value={'format': 'yoxy-dhtnet-v1', 'private_key': 'client-only'}) as enroll:
+            self.assertEqual(self.call('dhtnet/enroll', {}, cookie=cookie, csrf=csrf)[2]['format'], 'yoxy-dhtnet-v1')
+            enroll.assert_called_once()
+
     def test_android_download_and_mange_alias(self):
         def get(path, host='localhost', cookie=None):
             connection = http.client.HTTPConnection('127.0.0.1', self.port)

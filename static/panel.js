@@ -80,3 +80,20 @@ function selectPage(name) {
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>selectPage(button.dataset.tab));
 $('openSettings').onclick=()=>selectPage('settings');
+
+async function dhtState(action) {
+  const controls=[$('dhtStart'),$('dhtStop'),$('dhtRefresh')];
+  controls.forEach(b=>b.disabled=true);
+  try {
+    const data=await api('dhtnet',action?{action}:undefined);
+    $('dhtStatus').textContent=data.message;
+    $('dhtId').textContent=data.server_id||'Пока не создан';
+    $('dhtStart').disabled=!data.installed||data.active;
+    $('dhtStop').disabled=!data.active;
+  } catch(e) { $('dhtStatus').textContent=e.message; }
+  finally { $('dhtRefresh').disabled=false; }
+}
+$('dhtStart').onclick=()=>dhtState('start');
+$('dhtStop').onclick=()=>dhtState('stop');
+$('dhtRefresh').onclick=()=>dhtState();
+document.querySelector('[data-tab="dhtnet"]').onclick=()=>{selectPage('dhtnet');dhtState();};

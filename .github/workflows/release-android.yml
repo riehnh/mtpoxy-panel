@@ -1,0 +1,44 @@
+name: Android release
+on:
+  push:
+    branches: [main, release/v1.20]
+    paths:
+      - downloads/MTPoxy.apk
+      - updates/latest.json
+      - .github/workflows/release-android.yml
+permissions:
+  contents: write
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: node android/tests/GameBehaviorCheck.cjs
+      - name: Fetch pinned native build and corresponding sources
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/15888557561/zip > "$RUNNER_TEMP/native.zip"
+          echo "b3a15b2907ec12ac17a5eae63f3ad4371b64ef3f8da1ac6a12c506bc2a2c5479  $RUNNER_TEMP/native.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/native" "$RUNNER_TEMP/jami"
+          unzip -q "$RUNNER_TEMP/native.zip" -d "$RUNNER_TEMP/native"
+          curl -fsSL --retry 3 https://codeload.github.com/savoirfairelinux/jami-daemon/tar.gz/556656b39b31e225ca010ce16daa3ae3bc16e415 -o "$RUNNER_TEMP/jami.tar.gz"
+          tar xzf "$RUNNER_TEMP/jami.tar.gz" -C "$RUNNER_TEMP/jami" --strip-components=1 --wildcards '*/contrib'
+      - name: Validate APK and assemble complete source archive
+        run: python experimental/dhtnet/package-release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yoxy-v1.20-release
+          path: release-output/
+      - name: Publish approved main release
+        if: github.ref == 'refs/heads/main'
+        run: |
+          gh release create v1.20 --target "$GITHUB_SHA" --title 'Ёкси 1.20' --notes-file RELEASE-1.20.md --draft
+          gh release upload v1.20 release-output/*
+          gh release edit v1.20 --draft=false --latest

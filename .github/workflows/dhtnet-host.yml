@@ -1,0 +1,35 @@
+name: DHTNet host diagnostic build
+on:
+  push:
+    branches: [test/dhtnet-native]
+    paths:
+      - .github/workflows/dhtnet-host.yml
+      - experimental/dhtnet/build-host.sh
+      - experimental/dhtnet/yoxy_dht.cpp
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config cmake ninja-build git curl unzip xz-utils autoconf automake libtool gettext autopoint bison flex yasm python3 libgnutls28-dev nettle-dev libargon2-dev libfmt-dev libjsoncpp-dev libasio-dev libmsgpack-cxx-dev libyaml-cpp-dev libnatpmp-dev libupnp-dev libhttp-parser-dev libssl-dev libunistring-dev zlib1g-dev uuid-dev
+      - uses: actions/cache/restore@v4
+        id: deps
+        with:
+          path: ${{ runner.temp }}/yoxy-dht-host
+          key: dhtnet-host-556656b39b-v1
+      - run: bash experimental/dhtnet/build-host.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yoxy-dhtnet-linux-diagnostic
+          path: dht-host/
+          if-no-files-found: error
+      - uses: actions/cache/save@v4
+        if: always() && steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/yoxy-dht-host
+          key: dhtnet-host-556656b39b-v1

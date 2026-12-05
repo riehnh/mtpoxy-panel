@@ -1,6 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.mtproxy.picker" android:versionCode="26" android:versionName="1.19">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.mtproxy.picker" android:versionCode="35" android:versionName="1.20">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.VIBRATE"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
@@ -11,9 +12,11 @@
   <activity android:name=".ManualActivity" android:exported="false"/>
   <activity android:name=".LocalDpiActivity" android:exported="false"/>
   <activity android:name=".TgWsActivity" android:exported="false"/>
+  <activity android:name=".DhtActivity" android:exported="false"/>
   <activity android:name=".GameActivity" android:exported="false"/>
   <service android:name=".TgWsService" android:exported="false" android:process=":tgws" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started local MTProto WebSocket proxy for Telegram"/></service>
   <service android:name=".LocalDpiService" android:exported="false" android:process=":dpi" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local SOCKS5 DPI proxy explicitly enabled by the user for Telegram"/></service>
+  <service android:name=".DhtService" android:exported="false" android:process=":dhtnet" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started experimental local Telegram proxy over authenticated DHTNet"/></service>
  </application>
 </manifest>
 

@@ -6,6 +6,7 @@ $jar=Join-Path $Sdk 'platforms\android-35\android.jar'
 $env:JAVA_HOME=$Jdk
 New-Item -ItemType Directory -Force build,build\classes | Out-Null
 if((Test-Path src\io\github\oviron\libbyedpi\ByeDpi.java) -and !(Test-Path build\native\lib\arm64-v8a\libbyedpi.so)){throw 'Run ./prepare-dpi.ps1 before building the DPI test APK'}
+if((Test-Path src\ru\mtproxy\picker\DhtService.java) -and !(Test-Path build\native\lib\arm64-v8a\libyoxydht.so)){throw 'Build the real DHTNet native library before building this experimental APK'}
 function Check { if($LASTEXITCODE -ne 0){throw "Build failed: $LASTEXITCODE"} }
 $packageArgs=@('package','-f','-M','AndroidManifest.xml','-S','res','-I',$jar,'-F','build\base.apk')
 if(Test-Path assets){$packageArgs += @('-A','assets')}

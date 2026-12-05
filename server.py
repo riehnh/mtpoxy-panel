@@ -24,6 +24,7 @@ import urllib.request
 from common import APP, ROOT, load_json, save_json
 import provision
 import proxy_stats
+import dhtnet_control
 
 SESSIONS = {}
 ATTEMPTS = defaultdict(list)
@@ -124,6 +125,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(apk.read_bytes(), content_type='application/vnd.android.package-archive', download='Yoxy.apk')
             if path == '/manage/api/session':
                 return self.reply({'authenticated': bool(session), 'csrf': session['csrf'] if session else None})
+            if path == '/manage/api/dhtnet':
+                if not session:
+                    return self.reply({'error': 'Войдите в панель'}, 401)
+                return self.reply(dhtnet_control.status())
             if path == '/manage/api/state':
                 if not session:
                     return self.reply({'error': 'Войдите в панель'}, 401)
@@ -181,6 +186,12 @@ class Handler(BaseHTTPRequestHandler):
                         if value is session:
                             del SESSIONS[key]
                 return self.reply({'ok': True}, cookie='mtpoxy_session=; Path=/manage; HttpOnly; SameSite=Strict; Max-Age=0')
+            if path == '/manage/api/dhtnet':
+                return self.reply(dhtnet_control.control(str(data.get('action', ''))))
+            if path == '/manage/api/dhtnet/transport':
+                return self.reply(dhtnet_control.transport())
+            if path == '/manage/api/dhtnet/enroll':
+                return self.reply(dhtnet_control.enroll())
             if path == '/manage/api/statskey':
                 key = None if data.get('revoke') is True else secrets.token_urlsafe(32)
                 with provision.LOCK:
