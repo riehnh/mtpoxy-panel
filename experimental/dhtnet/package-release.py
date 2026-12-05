@@ -13,12 +13,12 @@ with zipfile.ZipFile(apk) as z:
         name=name.strip().removeprefix('dht-native/')
         assert hashlib.sha256((native/name).read_bytes()).hexdigest()==sha
         assert z.read(name)==(native/name).read_bytes()
-    assert z.read('assets/game/index.html')==(root/'android/assets/game/index.html').read_bytes()
-shutil.copyfile(apk,out/'Yoxy-v1.20.apk')
+    assert not any(name.startswith('assets/game/') for name in z.namelist())
+shutil.copyfile(apk,out/'Yoxy-v1.21.apk')
 # The immutable, verified native archive also supports rebuilding Android without
 # rerunning all dependency compilers. It includes the full upstream source tarball.
 shutil.copyfile(Path(os.environ['RUNNER_TEMP'])/'native.zip',out/'DHTNet-arm64-native.zip')
-with zipfile.ZipFile(out/'Yoxy-v1.20-Source.zip','w',zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(out/'Yoxy-v1.21-Source.zip','w',zipfile.ZIP_DEFLATED) as z:
     for p in root.rglob('*'):
         if not p.is_file():continue
         rel=p.relative_to(root)

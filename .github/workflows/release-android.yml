@@ -1,7 +1,7 @@
 name: Android release
 on:
   push:
-    branches: [main, release/v1.20]
+    branches: [main, release/v1.21]
     paths:
       - downloads/MTPoxy.apk
       - updates/latest.json
@@ -21,7 +21,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
-      - run: node android/tests/GameBehaviorCheck.cjs
       - name: Fetch pinned native build and corresponding sources
         run: |
           gh api repos/${{ github.repository }}/actions/artifacts/15888557561/zip > "$RUNNER_TEMP/native.zip"
@@ -34,11 +33,11 @@ jobs:
         run: python experimental/dhtnet/package-release.py
       - uses: actions/upload-artifact@v4
         with:
-          name: Yoxy-v1.20-release
+          name: Yoxy-v1.21-release
           path: release-output/
       - name: Publish approved main release
         if: github.ref == 'refs/heads/main'
         run: |
-          gh release create v1.20 --target "$GITHUB_SHA" --title 'Ёкси 1.20' --notes-file RELEASE-1.20.md --draft
-          gh release upload v1.20 release-output/*
-          gh release edit v1.20 --draft=false --latest
+          gh release create v1.21 --target "$GITHUB_SHA" --title 'Ёкси 1.21' --notes-file RELEASE-1.21.md --draft
+          gh release upload v1.21 release-output/*
+          gh release edit v1.21 --draft=false --latest
